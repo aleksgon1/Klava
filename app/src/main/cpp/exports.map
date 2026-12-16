@@ -1,0 +1,4 @@
+{
+    global: Java_ru_lad_ime_Native_*;
+    local: *;
+};

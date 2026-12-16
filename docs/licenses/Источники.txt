@@ -1,0 +1,17 @@
+Лад 0.1.0. Идентификаторы локальных моделей
+
+Whisper small multilingual Q5_1
+https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1
+Файл ggml-small-q5_1.bin, 190085487 байт. Исходная модель OpenAI Whisper, MIT. Преобразованная модель и словарь в одном файле. См. Whisper.txt и LICENSE-whisper.cpp-1.7.6.txt.
+
+GigaAM-v4 CTC E2E INT8
+https://huggingface.co/ai-babai/gigaam-v4-onnx/tree/d39e2a200f596315acef7003d246b65a73e9a327/ctc-e2e
+model.int8.onnx, 242080937 байт. tokens.txt, 843 байта. Исходная модель Giga. См. GigaAM-ctc-e2e-LICENSE.txt, GigaAM-LICENSE.txt, GigaAM-NOTICE.txt и GigaAM-LICENSE-APACHE-2.0.txt. Используется sherpa-onnx 2.0.3 с ONNX Runtime.
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3
+
+Qwen3 1.7B Q4_K_M
+https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/tree/d7f544eead698dbd1f15126ef60b45a1e1933222
+Файл Qwen3-1.7B-Q4_K_M.gguf, 1107409472 байта со встроенным токенизатором. Квантизация Unsloth. Лицензия исходной модели Qwen3 Apache-2.0, см. Qwen3.txt. Движок llama.cpp b5984, MIT.
+https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/tree/90862c4b9d2787eaed51d12237eafdfe7c5f6077
+
+Словари, эмодзи, корпус и веса следующего слова описаны в NOTICES.txt. Все исходные тексты соответствующих лицензий находятся рядом. Для библиотек AndroidX и Kotlin в комплекте также приведён текст Apache License 2.0. Встроенные в APK материалы сохраняют собственные условия.

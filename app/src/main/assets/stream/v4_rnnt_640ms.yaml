@@ -1,0 +1,89 @@
+model_name: v4_rnnt_640ms
+encoder_autocast_dtype: float32
+preprocessor:
+  _target_: gigaam.preprocess.FeatureExtractor
+  sample_rate: 16000
+  features: 64
+  win_length: 320
+  hop_length: 160
+  n_fft: 320
+  mel_scale: htk
+  mel_norm: null
+  center: false
+  lowfreq: 0
+  highfreq: 8000
+encoder:
+  in_channels: 64
+  frontend_channels: 16,32,64
+  downsampling_factor: 1,2,1
+  encoder_dim: 768,1024,768
+  num_encoder_layers: 4,11,4
+  query_head_dim: 32,32,32
+  value_head_dim: 32,32,32
+  num_heads: 12,16,12
+  feedforward_multiple: 4,4,4
+  conv_params: 5,0,5
+  activation: SiLU
+  causal_frontend: true
+  chunk_size:
+  - -1
+  - 4
+  - 8
+  - 16
+  window_size:
+  - - -1
+    - -1
+  - - 32
+    - 0
+  - - 32
+    - 0
+  - - 32
+    - 0
+  _target_: gigaam.encoder.ZapformerEncoder
+  dual_mode: true
+  flash_attn: false
+heads:
+  raw:
+    _target_: gigaam.decoder.RNNTHead
+    decoder:
+      pred_hidden: 320
+      num_classes: 1025
+      pred_rnn_layers: 1
+    joint:
+      enc_hidden: 768
+      pred_hidden: 320
+      joint_hidden: 320
+      num_classes: 1025
+  e2e:
+    _target_: gigaam.decoder.RNNTHead
+    decoder:
+      pred_hidden: 320
+      num_classes: 1025
+      pred_rnn_layers: 1
+    joint:
+      enc_hidden: 768
+      pred_hidden: 320
+      joint_hidden: 320
+      num_classes: 1025
+decodings:
+  raw:
+    _target_: gigaam.decoding.RNNTGreedyDecoding
+    model_path: v4_rnnt_640ms_raw_tokenizer.model
+    max_symbols_per_step: 10
+  e2e:
+    _target_: gigaam.decoding.RNNTGreedyDecoding
+    model_path: v4_rnnt_640ms_e2e_tokenizer.model
+    max_symbols_per_step: 10
+streaming:
+  contexts:
+  - future_context_ms: 160
+    left_context: 32
+  - future_context_ms: 320
+    left_context: 32
+  - future_context_ms: 640
+    left_context: 32
+onnx_fc:
+- e2e
+- raw
+onnx_future_context_ms: 640
+onnx_default_language: null

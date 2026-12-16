@@ -1,0 +1,5 @@
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="ru.lad.ime.Home" android:supportsSwitchingToNextInputMethod="true">
+    <subtype android:imeSubtypeLocale="ru_RU" android:languageTag="ru-RU" android:imeSubtypeMode="keyboard" android:label="@string/ru" />
+    <subtype android:imeSubtypeLocale="en_US" android:languageTag="en-US" android:imeSubtypeMode="keyboard" android:label="@string/en" />
+</input-method>

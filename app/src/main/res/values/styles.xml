@@ -1,0 +1,10 @@
+<resources>
+    <string name="ru">Русский</string><string name="en">English</string>
+    <style name="Lad" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#006D66</item>
+        <item name="android:windowBackground">#F1F6F5</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

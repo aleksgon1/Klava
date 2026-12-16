@@ -1,0 +1,27 @@
+Лад. Происхождение данных для ввода текста
+
+Словари ru.tsv, en.tsv
+База FrequencyWords, Hermit Dave. Списки ru_50k и en_50k за 2018 год
+построены по OpenSubtitles2018 из проекта OPUS.
+https://github.com/hermitdave/FrequencyWords/tree/master/content/2018
+Изменения для «Лада» включают отбор по алфавиту, добавление слов и
+изменение весов. Производные таблицы распространяются под CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+Текст лицензии находится в LICENSE-BY-SA-4.0.txt.
+
+Модели ru.bin, en.bin
+Частоты, биграммы, токенизаторы и веса рассчитаны для «Лада» на открытой
+части Tatoeba CC0 от 12 декабря 2026 года. Использованы только файлы
+rus_sentences_CC0.tsv.bz2 и eng_sentences_CC0.tsv.bz2.
+https://downloads.tatoeba.org/exports/per_language/
+https://creativecommons.org/publicdomain/zero/1.0/
+Текст условий находится в LICENSE-CC0.txt.
+
+Аннотации и список emoji.tsv
+Данные © 1991–2025 Unicode, Inc. Лицензия Unicode-3.0.
+Русские и английские аннотации CLDR 47, базовые и производные,
+объединены с группами Emoji 16.0 и дополнены поисковыми словами.
+https://github.com/unicode-org/cldr/tree/release-47/common
+https://www.unicode.org/Public/emoji/16.0/emoji-test.txt
+Текст лицензии находится в LICENSE-UNICODE.
+

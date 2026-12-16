@@ -1,0 +1,312 @@
+package ru.lad.ime
+
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+data class TracePoint(val x: Float, val y: Float, val time: Long)
+
+/** Coordinates are in key widths, including the gap on a split keyboard. */
+internal class PredictTrace(private val db: PredictLexicon) {
+    private companion object {
+        const val N = 32
+        const val BAND = 5
+        const val LIMIT = 48
+    }
+
+    private val ax = FloatArray(N)
+    private val ay = FloatArray(N)
+    private val tx = FloatArray(24)
+    private val ty = FloatArray(24)
+    private val lengths = FloatArray(24)
+    private val fromGesture = FloatArray(N)
+    private val fromWord = FloatArray(N)
+    private var row = FloatArray(N + 1)
+    private var nextRow = FloatArray(N + 1)
+    private val f = FloatArray(SwipeNet.FEATURES)
+
+    private fun sq(x: Float, y: Float) = x * x + y * y
+
+    // Arc-length interpolation. A pause or a repeated letter has no spatial length.
+    private fun sample(
+        x: FloatArray, y: FloatArray, dist: FloatArray, size: Int, outX: FloatArray, outY: FloatArray
+    ) {
+        var left = 0
+        for (i in 0 until N) {
+            val t = dist[size - 1] * i / (N - 1)
+            while (left < size - 2 && dist[left + 1] < t) left++
+            val width = dist[left + 1] - dist[left]
+            val fraction = if (width < 1e-6f) 0f else ((t - dist[left]) / width).coerceIn(0f, 1f)
+            outX[i] = x[left] + fraction * (x[left + 1] - x[left])
+            outY[i] = y[left] + fraction * (y[left + 1] - y[left])
+        }
+    }
+
+    private fun initialize(points: List<TracePoint>): Float {
+        val x = FloatArray(points.size)
+        val y = FloatArray(points.size)
+        val dist = FloatArray(points.size)
+        for ((i, p) in points.withIndex()) {
+            x[i] = p.x
+            y[i] = p.y
+            if (i > 0) dist[i] = dist[i - 1] + sqrt(sq(x[i] - x[i - 1], y[i] - y[i - 1]))
+        }
+        sample(x, y, dist, points.size, ax, ay)
+        return dist.last()
+    }
+
+    /** Banded time warping plus directed distances for missed keys and extra turns. */
+    private fun warp(bx: FloatArray, by: FloatArray): Float {
+        fromGesture.fill(Float.POSITIVE_INFINITY)
+        fromWord.fill(Float.POSITIVE_INFINITY)
+        row.fill(Float.POSITIVE_INFINITY)
+        row[0] = 0f
+        for (i in 0 until N) {
+            val start = max(0, i - BAND)
+            val end = min(N - 1, i + BAND)
+            nextRow[start] = Float.POSITIVE_INFINITY
+            if (end + 2 <= N) nextRow[end + 2] = Float.POSITIVE_INFINITY
+            for (j in start..end) {
+                val cost = sq(ax[i] - bx[j], ay[i] - by[j])
+                nextRow[j + 1] = cost + min(row[j], .035f + min(row[j + 1], nextRow[j]))
+                fromGesture[i] = min(fromGesture[i], cost)
+                fromWord[j] = min(fromWord[j], cost)
+            }
+            val swap = row
+            row = nextRow
+            nextRow = swap
+        }
+        return sqrt(row[N] / N)
+    }
+
+    private class Candidate {
+        var word = ""
+        var shown = ""
+        var weight = 0
+        var length = 0f
+        var distinct = 0
+        var rough = Float.POSITIVE_INFINITY
+        val x = FloatArray(N)
+        val y = FloatArray(N)
+    }
+
+    // Feature order is shared with tools/swipe_train.py. No word ID, language,
+    // frequency or personal data enters the geometry network.
+    private fun geometry(c: Candidate, length: Float): Float {
+        val bx = c.x
+        val by = c.y
+        val dtw = warp(bx, by)
+        val x0 = ax[0] - bx[0]
+        val y0 = ay[0] - by[0]
+        val x1 = ax.last() - bx.last()
+        val y1 = ay.last() - by.last()
+        val endpoints = sq(x0, y0) + sq(x1, y1)
+        if (dtw > 1.55f) return Float.NEGATIVE_INFINITY
+        val net = db.swipeNet ?: return -12f * (dtw + .19f * endpoints)
+        val err = length - c.length
+        f[0] = sqrt(sq(x0, y0))
+        f[1] = sqrt(sq(x1, y1))
+        f[2] = endpoints
+        f[3] = abs(x0) + abs(x1)
+        f[4] = abs(y0) + abs(y1)
+        f[5] = err / (c.length + 1f)
+        f[6] = abs(f[5])
+        f[7] = abs(err)
+        f[8] = length
+        f[9] = c.length
+        f[10] = c.distinct.toFloat()
+        var dx = 0f
+        var dy = 0f
+        var error = 0f
+        var peak = 0f
+        for (i in 0 until N) {
+            val x = ax[i] - bx[i]
+            val y = ay[i] - by[i]
+            dx += x
+            dy += y
+            val d = sqrt(sq(x, y))
+            error += d
+            peak = max(peak, d)
+        }
+        dx /= N
+        dy /= N
+        var residual = 0f
+        for (i in 0 until N) residual += sqrt(sq(ax[i] - bx[i] - dx, ay[i] - by[i] - dy))
+        f[11] = error / N
+        f[12] = peak
+        f[13] = sqrt(sq(dx, dy))
+        f[14] = residual / N
+        f[15] = dtw
+        f[16] = sqrt(fromGesture.sum() / N)
+        f[17] = sqrt(fromWord.sum() / N)
+        f[18] = sqrt(fromGesture.max())
+        f[19] = sqrt(fromWord.max())
+        var angle = 0f
+        for (i in 0 until N - 2) {
+            val a = ax[i + 2] - ax[i]
+            val b = ay[i + 2] - ay[i]
+            val u = bx[i + 2] - bx[i]
+            val v = by[i + 2] - by[i]
+            val mismatch = 1f - (a * u + b * v) / max(1e-6f, sqrt(sq(a, b) * sq(u, v)))
+            if (i == 0) f[20] = mismatch
+            if (i == N - 3) f[21] = mismatch
+            angle += mismatch
+        }
+        f[22] = angle / (N - 2)
+        f[23] = dtw / (length + 3f)
+        return net.score(f)
+    }
+
+    /** Keep the most plausible paths before running warping and neural inference. */
+    private val candidates = Array(LIMIT) { Candidate() }
+    private var worst = 0
+    private var used = 0
+
+    private fun offer(word: String, shown: String, weight: Int, length: Float, count: Int) {
+        val last = word.lastIndex
+        val total = lengths[last]
+        if (total < .25f || total > 3.8f + 1.9f * length || length > 3.8f + 1.65f * total) return
+        val endpoints = sq(tx[0] - ax[0], ty[0] - ay[0]) + sq(tx[last] - ax.last(), ty[last] - ay.last())
+        if (endpoints > 4f) return
+        var rough = 2.56f * endpoints - (if (weight > 0) 2.5f else 0f)
+        var k = 0
+        for (i in 3..27 step 3) {
+            val t = total * i / (N - 1)
+            while (k < last - 1 && lengths[k + 1] < t) k++
+            val p = (t - lengths[k]) / max(.000001f, lengths[k + 1] - lengths[k])
+            val x = tx[k] + p * (tx[k + 1] - tx[k])
+            val y = ty[k] + p * (ty[k + 1] - ty[k])
+            rough += sq(x - ax[i], y - ay[i])
+            if (used == LIMIT && rough >= candidates[worst].rough) return
+        }
+        val index = if (used < LIMIT) used++ else worst
+        val item = candidates[index]
+        item.word = word
+        item.shown = shown
+        item.weight = weight
+        item.rough = rough
+        item.length = total
+        item.distinct = count
+        sample(tx, ty, lengths, word.length, item.x, item.y)
+        if (used == LIMIT) {
+            worst = 0
+            for (i in 1 until LIMIT) if (candidates[i].rough > candidates[worst].rough) worst = i
+        }
+    }
+
+    fun decode(
+        points: List<TracePoint>, keyboard: Map<Char, Pair<Float, Float>>,
+        personal: Map<String, Int>, context: (String) -> Float
+    ): List<String> {
+        if (points.size !in 2..8192 || points.any { !it.x.isFinite() || !it.y.isFinite() }) return emptyList()
+        val length = initialize(points)
+        if (!length.isFinite() || length < .4f) return emptyList()
+        used = 0
+        val split = keyboard as? SwipeCenters
+        val centers = arrayOfNulls<Pair<Float, Float>>(1200)
+        val other = centers.copyOf()
+        for ((raw, pos) in keyboard) {
+            val ch = raw.lowercaseChar()
+            if (ch in db.alphabet && ch.code < centers.size) centers[ch.code] = pos
+        }
+        if (split != null) for ((ch, right) in split.right) {
+            val alternate = if (centers[ch.code] == right) split.left[ch] else right
+            if (alternate != null && points.any { sq(it.x - alternate.first, it.y - alternate.second) < 2.25f })
+                other[ch.code] = alternate
+        }
+        if (centers['ё'.code] == null) centers['ё'.code] = centers['е'.code]
+        if (centers['ъ'.code] == null) centers['ъ'.code] = centers['ь'.code]
+        fun nearest(point: TracePoint): Array<Pair<Float, Float>?> {
+            val out = centers.copyOf()
+            fun dist(pos: Pair<Float, Float>) = sq(pos.first - point.x, pos.second - point.y)
+            for (ch in db.alphabet) {
+                val p = centers[ch.code] ?: continue
+                val q = other[ch.code]
+                out[ch.code] = if (q != null && dist(q) < dist(p)) q else p
+            }
+            val selected = db.alphabet.filter { ch ->
+                val pos = out[ch.code]
+                pos != null && dist(pos) < 2.56f
+            }.toList().sortedBy { dist(out[it.code]!!) }.take(6)
+            for (ch in db.alphabet) if (ch !in selected) out[ch.code] = null
+            return out
+        }
+        val start = nearest(points.first())
+        val end = nearest(points.last())
+        val starts = db.alphabet.filter { start[it.code] != null || (it == 'ё' && start['е'.code] != null) }
+        val ends = db.alphabet.filter { end[it.code] != null || (it == 'ё' && end['е'.code] != null) }
+
+        fun test(word: String, shown: String, weight: Int) {
+            val alias = 'ё' in word && centers['ё'.code] != centers['е'.code]
+            // A single gesture may use both halves. Branch for up to four
+            // ambiguous inner keys, but only if the gesture passed both copies.
+            var paths = 1
+            if (split != null) for (i in 1 until word.lastIndex) {
+                if (other[word[i].code] != null) paths *= 2
+                if (paths == 16) break
+            }
+            for (variant in 0 until (if (alias) paths * 2 else paths)) {
+                var bits = variant % paths
+                var count = 1
+                var valid = true
+                for (i in word.indices) {
+                    val ch = if (variant >= paths && word[i] == 'ё') 'е' else word[i]
+                    val pos = when {
+                        i == 0 -> start[ch.code]
+                        i == word.lastIndex -> end[ch.code]
+                        bits == 0 || other[ch.code] == null -> centers[ch.code]
+                        else -> {
+                            val alternate = bits and 1 != 0
+                            bits = bits ushr 1
+                            if (alternate) other[ch.code] else centers[ch.code]
+                        }
+                    }
+                    if (pos == null) {
+                        valid = false
+                        break
+                    }
+                    tx[i] = pos.first
+                    ty[i] = pos.second
+                    if (i > 0) {
+                        val step = sqrt(sq(tx[i] - tx[i - 1], ty[i] - ty[i - 1]))
+                        lengths[i] = lengths[i - 1] + step
+                        if (step > .001f) count++
+                    }
+                }
+                if (valid) offer(word, shown, weight, length, count)
+            }
+        }
+
+        // Personal entries belong only to this snapshot. They retain the user's casing.
+        val local = personal.entries.associateBy { it.key.lowercase() }
+        for ((word, entry) in local) {
+            if (word.length in 2..24 && word.first() in starts && word.last() in ends &&
+                word.all { it in db.alphabet }) test(word, entry.key, entry.value)
+        }
+        for (first in starts) for (last in ends) for (word in db.trajectories(first, last)) {
+            if (word !in local) test(word, word, 0)
+        }
+
+        val top = mutableListOf<Pair<String, Float>>()
+        for (i in 0 until used) {
+            val item = candidates[i]
+            val shape = geometry(item, length)
+            if (!shape.isFinite()) continue
+            val freq = db.frequency(item.word)
+            val personalLift = if (item.weight > 0) 2.4f + ln(1f + item.weight.coerceAtMost(100)) else 0f
+            val score = shape + .24f * ln(1f + freq) + .20f * context(item.word) + personalLift
+            if (top.size == 3 && score <= top.last().second) continue
+            val existing = top.indexOfFirst { it.first.equals(item.shown, ignoreCase = true) }
+            if (existing >= 0) {
+                if (score <= top[existing].second) continue
+                top.removeAt(existing)
+            }
+            val position = top.indexOfFirst { score > it.second }
+            top.add(if (position == -1) top.size else position, item.shown to score)
+            if (top.size > 3) top.removeAt(3)
+        }
+        return top.map { it.first }
+    }
+}

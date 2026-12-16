@@ -1,0 +1,40 @@
+Лад. Происхождение данных для ввода текста
+
+Словари ru.tsv, en.tsv
+База FrequencyWords, Hermit Dave. Списки ru_50k и en_50k за 2018 год
+построены по OpenSubtitles2018 из проекта OPUS.
+https://github.com/hermitdave/FrequencyWords/tree/master/content/2018
+Изменения для «Лада» включают отбор по алфавиту, добавление слов и
+изменение весов. Производные таблицы распространяются под CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+Текст лицензии находится в LICENSE-BY-SA-4.0.txt.
+
+Модель swipe.bin
+Обучена для «Лада» на искусственных траекториях по словам из ru.tsv и
+en.tsv (источник и условия указаны выше). Жесты пользователей не собирались.
+Модель распространяется на условиях CC BY-SA 4.0.
+
+Основа моделей ru.bin, en.bin
+Частоты, биграммы, токенизаторы и веса рассчитаны для «Лада» на открытой
+части Tatoeba CC0 от 12 декабря 2026 года. Использованы только файлы
+rus_sentences_CC0.tsv.bz2 и eng_sentences_CC0.tsv.bz2.
+https://downloads.tatoeba.org/exports/per_language/
+https://creativecommons.org/publicdomain/zero/1.0/
+Текст условий находится в LICENSE-CC0.txt.
+
+Контекстные таблицы внутри ru.bin и en.bin, словари ru.extra.tsv и en.extra.tsv
+Созданы на основе предложений участников Tatoeba от 12 декабря 2026 года.
+После фильтрации и удаления повторов подсчитаны частоты слов и продолжений.
+Список авторов, исходные файлы и условия приведены в context_AUTHORS.txt.
+https://tatoeba.org/en/downloads
+https://creativecommons.org/licenses/by/2.0/fr/
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Аннотации и список emoji.tsv
+Данные © 1991–2025 Unicode, Inc. Лицензия Unicode-3.0.
+Русские и английские аннотации CLDR 47, базовые и производные,
+объединены с группами Emoji 16.0 и дополнены поисковыми словами.
+https://github.com/unicode-org/cldr/tree/release-47/common
+https://www.unicode.org/Public/emoji/16.0/emoji-test.txt
+Текст лицензии находится в LICENSE-UNICODE.
+

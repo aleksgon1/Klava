@@ -1,0 +1,215 @@
+package ru.lad.ime
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import kotlin.random.Random
+
+class PredictTest {
+    companion object {
+        private val root = if (File("src/main/assets/predict").isDirectory) File("..") else File(".")
+        private fun asset(path: String) = File(root, "app/src/main/assets/$path")
+        private val predictor by lazy { Predict { asset(it).inputStream() } }
+        private val empty = emptyMap<String, Int>()
+        private val ruRows = listOf("йцукенгшщзхъ", "фывапролджэ", "ёячсмитьбю")
+        private val enRows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+
+        private fun keys(ru: Boolean, split: Boolean = false): Map<Char, Pair<Float, Float>> {
+            val rows = if (ru) ruRows else enRows
+            return buildMap {
+                rows.forEachIndexed { y, row ->
+                    row.forEachIndexed { x, key ->
+                        val gap = if (split && x >= row.length / 2) 2.5f else 0f
+                        put(key, (x + .5f * (rows.first().length - row.length) + gap) to y * 1.3f)
+                    }
+                }
+            }
+        }
+
+        private fun trace(word: String, map: Map<Char, Pair<Float, Float>>, rng: Random? = null) =
+            word.lowercase().mapIndexed { i, letter ->
+                val (x, y) = map.getValue(letter)
+                fun noise() = if (rng == null) 0f else (rng.nextFloat() - .5f) * .4f
+                TracePoint(x + noise(), y + noise(), 80L * i)
+            }
+
+        private fun sample(code: String, count: Int, seed: Int): List<String> {
+            val map = keys(code == "ru")
+            return asset("predict/$code.tsv").useLines { lines ->
+                lines.map { it.substringBefore('\t') }
+                    .filter { w -> w.length in 5..10 && w.all { it in map } }
+                    .take(3000).toList().shuffled(Random(seed)).take(count)
+            }
+        }
+    }
+
+    @Test fun personalWordsAreOnlyVisibleInTheSuppliedSnapshot() {
+        val personal = mapOf("Кодилия" to 3)
+        val keys = keys(true)
+        val path = trace("Кодилия", keys)
+        fun swipe(words: Map<String, Int>) = predictor.swipe(path, keys, "", true, words, "normal")
+        fun suggestions(words: Map<String, Int>) = predictor.suggest("Кодил", "", true, words, "normal")
+        assertEquals("Кодилия", swipe(personal).first())
+        assertTrue("Кодилия" in suggestions(personal))
+        assertFalse("Кодилия" in swipe(empty))
+        assertFalse("Кодилия" in suggestions(empty))
+        assertTrue(predictor.swipe(path, keys, "", true, personal, "private").isEmpty())
+        assertTrue(predictor.suggest("Код", "", true, personal, "private").isEmpty())
+        assertNull(predictor.correct("првиет", "", true, mapOf("Првиет" to 2), "chat"))
+    }
+
+    @Test fun lettersAndPunctuationArePreserved() {
+        fun fix(word: String, ctx: String = "", ru: Boolean = true) =
+            predictor.correct(word, ctx, ru, empty, "normal")
+        assertEquals("Привет", fix("Првиет"))
+        assertEquals("world", fix("wrold", "", false))
+        assertEquals("првиет", predictor.suggest("првиет", "", true, empty, "normal").first())
+        assertTrue("привет" in predictor.suggest("првиет", "", true, empty, "normal"))
+        assertTrue("ёлка" in predictor.suggest("елка", "", true, empty, "normal"))
+        for (word in listOf("ё", "объект", "блядь", "Аndroid", "время")) assertNull(fix(word))
+        for (word in listOf("OpenWrt", "don’t", "e-mail", "I'm", "shit", "fuck", "Android"))
+            assertNull(fix(word, "", false))
+        assertNull(fix("првиет", "test@"))
+        assertNull(fix("wrold", "https://", false))
+        assertTrue(Predict.canLearn("Кодилия"))
+        assertTrue(Predict.canLearn("пиздец"))
+        for (word in listOf("a@example.org", "https://example.org", "abc123", "asdfghjklmn", "555", "Кoд", "AaAaaAaaaa"))
+            assertFalse(word, Predict.canLearn(word))
+    }
+
+    @Test fun emojiCategoriesAndSearch() {
+        assertEquals(9, predictor.categories.size)
+        assertTrue("🎂" in predictor.emojis("Еда"))
+        assertTrue("🎂" in predictor.emojis("день рождения"))
+        assertTrue("🎂" in predictor.emojis("happy birthday"))
+        assertEquals("🎂", predictor.emojiHint("Поздравляю с днём рождения!"))
+        assertEquals("🎂", predictor.emojiHint("Happy Birthday!"))
+        assertNull(predictor.emojiHint("github"))
+    }
+
+    @Test fun modelComparisonOnWithheldSentences() {
+        for (code in listOf("ru", "en")) {
+            val model = PredictModel(asset("predict/$code.bin").inputStream())
+            val cases = File(root, "tools/predict_test_$code.tsv").readLines()
+            assertEquals(500, cases.size)
+            val hits = IntArray(4)
+            var changed = 0
+            for (line in cases) {
+                val (prefix, target) = line.split('\t')
+                val ranks = PredictModel.Variant.entries.map { model.infer(prefix, it).best() }
+                for ((i, rank) in ranks.withIndex()) if (target in rank) hits[i]++
+                if (ranks[1] != ranks[3]) changed++
+                val actual = predictor.suggest("", "$prefix ", code == "ru", empty, "normal")
+                assertEquals(ranks[3].map { it.lowercase() }, actual.map { it.lowercase() })
+            }
+            println("$code top-3 /500 frequency, bigram, INT8, combined " + hits.toList() + " changed=$changed")
+            assertTrue(changed > 0)
+            assertTrue(hits[3] >= hits[0] + 15)
+        }
+    }
+
+    @Test fun deterministicTyposAndKnownWords() {
+        for (code in listOf("ru", "en")) {
+            val ru = code == "ru"
+            val words = sample(code, 500, 870)
+            val rows = if (ru) ruRows else enRows
+            val wrong = words.count { predictor.correct(it, "", ru, empty, "normal") != null }
+            var right = 0
+            var harmful = 0
+            for ((i, word) in words.take(200).withIndex()) {
+                val k = (1 until word.lastIndex).firstOrNull { word[it] != word[it + 1] } ?: 1
+                val row = rows.first { word[k] in it }
+                val col = row.indexOf(word[k])
+                val typo = when (i % 4) {
+                    0 -> word.replaceRange(k..k + 1, word[k + 1].toString() + word[k])
+                    1 -> word.removeRange(k..k)
+                    2 -> word.replaceRange(k..k, word[k].toString().repeat(2))
+                    else -> word.replaceRange(k..k, row[if (col == 0) 1 else col - 1].toString())
+                }
+                val result = predictor.correct(typo, "", ru, empty, "normal")
+                if (result?.lowercase() == word) right++ else if (result != null) harmful++
+            }
+            println("$code known false changes $wrong/500 typo recovered $right/200 wrong $harmful/200")
+            assertEquals(0, wrong)
+            assertTrue(right >= 160)
+        }
+    }
+
+    @Test fun syntheticTracesOnBothLayouts() {
+        for (code in listOf("ru", "en")) for (split in listOf(false, true)) {
+            val ru = code == "ru"
+            val map = keys(ru, split)
+            val words = sample(code, 200, 993)
+            var first = 0
+            var three = 0
+            repeat(3) { session ->
+                val rng = Random(319 + session)
+                for (word in words) {
+                    val results = predictor.swipe(trace(word, map, rng), map, "", ru, empty, "normal")
+                        .map { it.lowercase() }
+                    if (results.firstOrNull() == word) first++
+                    if (word in results) three++
+                }
+            }
+            println("$code synthetic split=$split top1 $first/600 top3 $three/600")
+            assertTrue(first >= 510)
+            assertTrue(three >= 570)
+        }
+    }
+
+    @Test fun everydayContinuationsAlsoWorkAfterANewSentenceOrDeferredSpace() {
+        for ((context, expected) in listOf("Привет" to "как", "Hello" to "how",
+            "Как у тебя" to "дела", "Всё хорошо! Доброе" to "утро",
+            "С днем" to "рождения", "Спокойной" to "ночи", "See you. Good" to "morning",
+            "How are" to "you")) {
+            val russian = expected.first() in 'а'..'я'
+            for (end in listOf("", " ")) {
+                val choices = predictor.suggest("", context+end, russian, empty, "normal")
+                assertEquals(expected, choices.first().lowercase())
+                assertEquals(3, choices.distinct().size)
+            }
+        }
+    }
+
+    @Test fun shippedSwipeWeightsLoadAndChangeThePureGeometryRanking() {
+        val net = asset("predict/swipe.bin").inputStream().use { SwipeNet(it) }
+        assertTrue(net.score(FloatArray(SwipeNet.FEATURES)).isFinite())
+        assertTrue(runCatching { SwipeNet(byteArrayOf(1,2,3).inputStream()) }.isFailure)
+        val fallback = PredictLexicon({ asset(it).inputStream() }, "ru", ruRows)
+        val map = keys(true)
+        val rng = Random(134)
+        val differences = sample("ru", 80, 761).count { word ->
+            val path = trace(word, map, rng)
+            val geometric = PredictTrace(fallback).decode(path, map, empty) { 0f }
+            val actual = predictor.swipe(path, map, "", true, empty, "normal")
+            geometric != actual.map { it.lowercase() }
+        }
+        assertTrue("Neural ranking was not applied", differences > 0)
+    }
+
+    @Test fun neuralSignalReachesSwipeRanking() {
+        for (code in listOf("ru", "en")) {
+            val ru = code == "ru"
+            val db = PredictLexicon({ asset(it).inputStream() }, code, if (ru) ruRows else enRows)
+            val map = keys(ru)
+            val rng = Random(811)
+            val cases = File(root, "tools/predict_test_$code.tsv").readLines()
+            var total = 0
+            var changes = 0
+            for (line in cases) {
+                val (prefix, word) = line.split('\t')
+                if (word.length !in 2..12 || !word.all { it in map } || !db.known(word)) continue
+                val path = trace(word, map, rng)
+                val before = db.model.infer(prefix, PredictModel.Variant.BIGRAM)
+                val after = db.model.infer(prefix, PredictModel.Variant.COMBINED)
+                val baseline = PredictTrace(db).decode(path, map, empty, before::lift)
+                val combined = PredictTrace(db).decode(path, map, empty, after::lift)
+                if (baseline != combined) changes++
+                total++
+            }
+            println("$code neural component changed swipe ranking $changes/$total")
+            assertTrue(changes > 0)
+        }
+    }
+}
+

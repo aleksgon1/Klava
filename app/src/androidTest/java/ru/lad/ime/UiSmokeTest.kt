@@ -1,0 +1,577 @@
+@file:Suppress("DEPRECATION")
+
+package ru.lad.ime
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
+import android.text.InputType
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.InputMethodManager
+import android.view.inspector.WindowInspector
+import android.widget.EditText
+import android.widget.TextView
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.FutureTask
+
+/**
+ * Exercises the installed service and real InputConnection without changing the system IME.
+ * WindowInspector only sees windows of this process. LadIme and Trainer share that process.
+ * Key locations come from the same virtual buttons that are exposed to TalkBack.
+ */
+@RunWith(AndroidJUnit4::class)
+class UiSmokeTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+
+    private fun <T> main(block: () -> T): T {
+        val task = FutureTask<T> { block() }
+        instrumentation.runOnMainSync(task)
+        return task.get()
+    }
+
+    private fun <T : Any> await(what: String, probe: () -> T?): T {
+        val until = SystemClock.uptimeMillis() + 12_000
+        do {
+            main(probe)?.let { return it }
+            SystemClock.sleep(60)
+        } while (SystemClock.uptimeMillis() < until)
+        throw AssertionError("Timed out waiting for $what")
+    }
+
+    private fun View.tree(): Sequence<View> = sequence {
+        yield(this@tree)
+        val parent = this@tree as? ViewGroup ?: return@sequence
+        for (i in 0 until parent.childCount) yieldAll(parent.getChildAt(i).tree())
+    }
+
+    private fun launch(type: Class<out Activity>): Activity {
+        val intent = Intent(context, type).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+        return instrumentation.startActivitySync(intent).also { instrumentation.waitForIdleSync() }
+    }
+
+    @Test fun homeOpensTheTrainingEditor() {
+        val home = launch(Home::class.java)
+        val monitor = instrumentation.addMonitor(Trainer::class.java.name, null, false)
+        var trainer: Activity? = null
+        try {
+            val link = await("Home navigation") {
+                val labels = home.window.decorView.tree().filterIsInstance<TextView>().toList()
+                if (labels.none { it.text.toString() == "Лад" }) null
+                else labels.firstOrNull { it.text.toString() == "Проверить редактор" }
+            }
+            main {
+                var button: View = link
+                while (!button.isClickable) button = button.parent as View
+                assertTrue(button.performClick())
+            }
+            val opened = requireNotNull(monitor.waitForActivityWithTimeout(12_000)) { "Trainer did not start" }
+            trainer = opened
+            await("both Trainer input fields") {
+                opened.window.decorView.tree().filterIsInstance<EditText>().toList().takeIf { it.size == 2 }
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            main { trainer?.finish(); home.finish() }
+            instrumentation.waitForIdleSync()
+        }
+    }
+
+    private fun withKeyboard(setup: Boolean = false, run: (Activity, EditText, EditText, KeysView) -> Unit) {
+        val selected = Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        assumeTrue("Enable and select LadIme on the test emulator first",
+            selected != null && ComponentName.unflattenFromString(selected) == ComponentName(context, LadIme::class.java))
+        val trainer = if (setup) launch(Home::class.java) else launch(Trainer::class.java)
+        try {
+            if (trainer is Home) {
+                await("setup visible") {
+                    trainer.window.decorView.tree().filterIsInstance<TextView>().firstOrNull { it.text.toString() == "Лад" }
+                }
+                main { trainer.show(Section.SETUP) }
+            }
+            val fields = await("Trainer focus") {
+                if (!trainer.hasWindowFocus()) null else
+                    trainer.window.decorView.tree().filterIsInstance<EditText>().toList().takeIf { it.size == (if (setup) 1 else 2) }
+            }
+            focus(trainer, fields[0])
+            val view = await("visible LadIme (show the software keyboard on the emulator)") {
+                WindowInspector.getGlobalWindowViews().asSequence().flatMap { it.tree() }
+                    .filterIsInstance<KeysView>().firstOrNull { it.isShown && it.width > 0 && it.height > 0 }
+            }
+            await("active keyboard") { space(view) }
+            run(trainer, fields.first(), fields.last(), view)
+        } finally {
+            main { trainer.finish() }
+            instrumentation.waitForIdleSync()
+        }
+    }
+
+    private fun focus(activity: Activity, field: EditText) {
+        main {
+            assertTrue(field.requestFocus())
+            activity.window.insetsController?.show(WindowInsets.Type.ime())
+            requireNotNull(activity.getSystemService(InputMethodManager::class.java)).showSoftInput(field, 0)
+        }
+        instrumentation.waitForIdleSync()
+    }
+
+    private fun key(view: KeysView, match: (String) -> Boolean): AccessibilityNodeInfo? {
+        val provider = requireNotNull(view.accessibilityNodeProvider)
+        val count = provider.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID)?.childCount ?: 0
+        for (id in 1..count) {
+            val info = provider.createAccessibilityNodeInfo(id) ?: continue
+            if (match(info.contentDescription.toString())) return info
+            info.recycle()
+        }
+        return null
+    }
+
+    private fun space(view: KeysView): String? = key(view) { it.startsWith("Пробел, ") }
+        ?.contentDescription?.toString()
+
+    private fun touch(view: KeysView, key: AccessibilityNodeInfo, swipe: Boolean = false) {
+        val bounds = Rect()
+        key.getBoundsInParent(bounds)
+        assertFalse(bounds.isEmpty)
+        val start = SystemClock.uptimeMillis()
+        fun dispatch(action: Int, x: Float) {
+            val e = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, bounds.exactCenterY(), 0)
+            e.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { assertTrue(view.dispatchTouchEvent(e)) } finally { e.recycle() }
+        }
+        val x = bounds.exactCenterX()
+        val end = if (!swipe) x else x + (if (x > view.width / 2f) -1 else 1) * view.width * .4f
+        dispatch(MotionEvent.ACTION_DOWN, x)
+        if (swipe) dispatch(MotionEvent.ACTION_MOVE, end)
+        dispatch(MotionEvent.ACTION_UP, end)
+        key.recycle()
+    }
+
+    private fun switchLanguage(view: KeysView) {
+        val initial = await("space label") { space(view) }
+        main {
+            val globe = key(view) { it.startsWith("Перейти на ") }
+            if (globe != null) touch(view, globe)
+            else touch(view, requireNotNull(key(view) { it == initial }), swipe = true)
+        }
+        await("language switch") { space(view)?.takeIf { it != initial } }
+    }
+
+    @Test fun tapsInBothLanguagesReachTheSameEditorExactlyOnce() = withKeyboard { _, field, _, view ->
+        val initial = await("language") { space(view) }
+        val russian = initial.endsWith("русский")
+        val words = if (russian) listOf("мир", "hi") else listOf("hi", "мир")
+        var expected = ""
+        fun type(ch: Char) {
+            val info = await("keyboard button $ch") {
+                key(view) { if (ch == ' ') it.startsWith("Пробел, ") else it.equals(ch.toString(), true) }
+            }
+            main { touch(view, info) }
+            expected += ch
+            val received = await("commit of character ${expected.length}") {
+                field.text.toString().takeIf { it.length >= expected.length }
+            }
+            assertEquals(expected, received.lowercase())
+        }
+        try {
+            words[0].forEach(::type)
+            type(' ')
+            switchLanguage(view)
+            words[1].forEach(::type)
+            instrumentation.waitForIdleSync()
+            assertEquals(words.joinToString(" "), main { field.text.toString().lowercase() })
+        } finally {
+            if (main { space(view) } != initial) switchLanguage(view)
+        }
+    }
+
+    private fun drawWord(view: KeysView, word: String) {
+        val path = word.map { ch ->
+            val info = requireNotNull(key(view) { it.equals(ch.toString(), true) })
+            Rect().apply { info.getBoundsInParent(this); info.recycle() }
+        }
+        val start = SystemClock.uptimeMillis()
+        var time = start
+        fun sample(action: Int, x: Float, y: Float) {
+            val event = MotionEvent.obtain(start, time, action, x, y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { assertTrue(view.dispatchTouchEvent(event)) } finally { event.recycle() }
+            time += 9
+        }
+        fun Rect.x() = exactCenterX() + width() * .08f
+        fun Rect.y() = exactCenterY() - height() * .06f
+        sample(MotionEvent.ACTION_DOWN, path.first().x(), path.first().y())
+        for ((a,b) in path.zipWithNext()) for (tick in 1..7) {
+            val t = tick / 8f
+            sample(MotionEvent.ACTION_MOVE, a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t)
+        }
+        sample(MotionEvent.ACTION_UP, path.last().x(), path.last().y())
+    }
+
+    @Test fun strokeReplacementsAndNextWordsAreSeparateAndRapidStrokesStayOrdered() = withKeyboard(
+        setup = InstrumentationRegistry.getArguments().getString("ladTypingProbe") != null
+    ) { _, field, _, view ->
+        val initial = await("language") { space(view) }
+        fun choice(prefix: String) = view.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+            it.isShown && it.isClickable && it.contentDescription?.toString()?.startsWith(prefix) == true
+        }
+        try {
+            if (!initial.endsWith("русский")) switchLanguage(view)
+            await("loaded predictor") { Store.predictor }
+            main { drawWord(view, "привет") }
+            val replacement = await("swipe and replacements") {
+                choice("Заменить ")?.takeIf { field.text.toString().equals("привет", true) }
+            }
+            await("next word displayed alongside replacements") { choice("Следующее слово ") }
+            val mode = InstrumentationRegistry.getArguments().getString("ladTypingProbe")
+            if (mode in listOf("wide","narrow") && android.os.Build.HARDWARE in setOf("ranchu","goldfish")) {
+                instrumentation.waitForIdleSync()
+                SystemClock.sleep(270)
+                val screen = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                java.io.File(context.cacheDir, "typing-$mode.png").outputStream().use {
+                    screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+                screen.recycle()
+            }
+            val alternative = main { replacement.text.toString().also { assertTrue(replacement.performClick()) } }
+            assertEquals(alternative, main { field.text.toString() })
+            val next = await("refreshed suggestions") { choice("Следующее слово ") }
+            val accepted = main { next.text.toString().also { assertTrue(next.performClick()) } }
+            assertEquals("$alternative $accepted".lowercase(), main { field.text.toString().lowercase() })
+            main { field.text.clear() }
+            instrumentation.waitForIdleSync()
+            main {
+                drawWord(view, "доброе")
+                drawWord(view, "утро")
+            }
+            val result = await("both strokes") { field.text.toString().takeIf { ' ' in it } }
+            assertEquals("доброе утро", result.lowercase())
+        } finally {
+            if (main { space(view) } != initial) switchLanguage(view)
+        }
+    }
+
+    @Test fun layoutButtonsAndSystemBarClearance() {
+        val mode = InstrumentationRegistry.getArguments().getString("ladLayoutProbe")
+        assumeTrue(mode == "wide" || mode == "narrow")
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        withKeyboard(setup = true) { _, field, _, view ->
+            val initial = await("current language") { space(view) }
+            val wide = mode == "wide"
+            fun buttons(text: String): List<AccessibilityNodeInfo> {
+                val provider = requireNotNull(view.accessibilityNodeProvider)
+                val total = provider.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID)?.childCount ?: 0
+                return (1..total).mapNotNull { provider.createAccessibilityNodeInfo(it) }
+                    .filter { it.contentDescription.toString().equals(text, true) }
+            }
+            fun rect(key: AccessibilityNodeInfo) = Rect().also { key.getBoundsInParent(it) }
+            fun verify(ru: Boolean) {
+                val lang = if (ru) "ru" else "en"
+                val leading = if (ru) "ё" else "Обратный апостроф"
+                val first = if (ru) "я" else "z"
+                val pair = if (ru) "нгроит" else "tyghvb"
+                await("active geometry") {
+                    buttons(leading).singleOrNull()?.takeIf { buttons(pair[0].toString()).size == if(wide) 2 else 1 }
+                }
+                instrumentation.waitForIdleSync()
+                SystemClock.sleep(420)
+                val screen = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                val room = main {
+                    val lead = rect(buttons(leading).single())
+                    assertEquals(0, lead.left)
+                    assertEquals(lead.right, rect(buttons("1").single()).left)
+                    assertEquals(rect(buttons(first).single()).left,
+                        rect(requireNotNull(key(view) { it == "Смена регистра" || it == "Заглавная буква" })).right)
+                    val location = IntArray(2)
+                    view.getLocationOnScreen(location)
+                    (screen.height - location[1] - view.height) / view.resources.displayMetrics.density
+                }
+                val file = java.io.File(context.cacheDir, "layout-$mode-$lang.png")
+                file.outputStream().use { screen.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                screen.recycle()
+                instrumentation.sendStatus(2, Bundle().apply {
+                    putString(Instrumentation.REPORT_KEY_STREAMRESULT,
+                        "\nLAD_LAYOUT mode=$mode lang=$lang gapDp=$room split=$wide\n")
+                })
+                assertTrue("Space below keys was $room dp", room >= NavigationRoom.DEFAULT_DP - 1)
+                var typed = main { field.text.toString().lowercase() }
+                fun tap(label: String, side: Int, actual: Char) {
+                    main { touch(view, buttons(label)[side]) }
+                    typed += actual
+                    await("single $actual at side $side") { field.text.toString().lowercase().takeIf { it == typed } }
+                }
+                tap(leading, 0, if (ru) 'ё' else '`')
+                tap(first, 0, first[0])
+                for (ch in pair) {
+                    main { assertEquals(if (wide) 2 else 1, buttons(ch.toString()).size) }
+                    tap(ch.toString(), 0, ch)
+                    if (wide) tap(ch.toString(), 1, ch)
+                }
+            }
+            try {
+                if (!initial.endsWith("русский")) switchLanguage(view)
+                verify(true)
+                main { field.text.clear() }
+                switchLanguage(view)
+                verify(false)
+            } finally {
+                if (main { space(view) } != initial) switchLanguage(view)
+            }
+        }
+    }
+
+    private fun checkScreenFlag(keys: KeysView, expected: Boolean) {
+        val params = keys.rootView.layoutParams as WindowManager.LayoutParams
+        assertEquals(WindowManager.LayoutParams.TYPE_INPUT_METHOD, params.type)
+        assertEquals("Keep screen on for the IME window", expected,
+            (params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0)
+    }
+
+    @Test fun activeDictationKeepsScreenOnPastTimeout() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("ladScreenProbe") == "true")
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val timeout = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT)
+        assertTrue("Set a 15-second idle timeout on the test emulator", timeout in 1..15_000)
+        val power = requireNotNull(context.getSystemService(PowerManager::class.java))
+        // Keep the audio callbacks running through a long silence. Nothing in
+        // this interval injects touches, changes device settings or wakes it.
+        val fixture = VoiceInput.Fixture(ShortArray(SpeechSegments.RATE * 24))
+        withKeyboard { _, field, _, keys ->
+            try {
+                val start = main {
+                    assertTrue(power.isInteractive)
+                    checkScreenFlag(keys, false)
+                    VoiceInput.testAudio = fixture
+                    val mic = keys.rootView.tree().first { it.isShown && it.contentDescription == "Диктовка" }
+                    assertTrue(mic.performClick())
+                    assertTrue(fixture.started)
+                    checkScreenFlag(keys, true)
+                    SystemClock.elapsedRealtime()
+                }
+                SystemClock.sleep(20_000)
+                val elapsed = SystemClock.elapsedRealtime() - start
+                main {
+                    assertTrue(elapsed > timeout)
+                    assertTrue("Display timed out during the recording", power.isInteractive)
+                    assertTrue(keys.isShown && keys.getGlobalVisibleRect(Rect()))
+                    assertTrue(fixture.delivered >= SpeechSegments.RATE * 18)
+                    assertFalse(fixture.finished)
+                    checkScreenFlag(keys, true)
+                    val cancel = keys.rootView.tree().filterIsInstance<TextView>()
+                        .first { it.isShown && it.text.toString() == "Отменить" }
+                    assertTrue(cancel.performClick())
+                    checkScreenFlag(keys, false)
+                    assertTrue(field.text.isEmpty())
+                }
+                instrumentation.sendStatus(2, Bundle().apply {
+                    putString(Instrumentation.REPORT_KEY_STREAMRESULT,
+                        "\nLAD_SCREEN timeoutMs=$timeout idleMs=$elapsed interactive=true releasedAfterCancel=true\n")
+                })
+            } finally {
+                main { VoiceInput.testAudio = null }
+            }
+        }
+    }
+
+    @Test fun notesShownInPanelOnlyAndCommittedOnceOnDone() {
+        val data = instrumentation.context.assets.open("ru.wav").use { it.readBytes() }
+        val pcm = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        pcm.position(44)
+        val fixture = VoiceInput.Fixture(ShortArray(pcm.remaining() / 2) { pcm.short })
+        withKeyboard { _, field, _, keys ->
+            val previous = Store.string("voiceDelivery")
+            try {
+                fun label(name: String) = keys.rootView.tree().filterIsInstance<TextView>()
+                    .firstOrNull { it.isShown && it.text.toString() == name }
+                main {
+                    Store.set("voiceDelivery", "panel")
+                    VoiceInput.testAudio = fixture
+                    checkScreenFlag(keys, false)
+                    keys.rootView.tree().first { it.isShown && it.contentDescription == "Диктовка" }.performClick()
+                    assertTrue(fixture.started)
+                    checkScreenFlag(keys, true)
+                }
+                await("streaming preview in notes mode") {
+                    keys.rootView.tree().filterIsInstance<TextView>()
+                        .firstOrNull { it.isShown && it.text.contains("сегодня", true) }
+                }
+                await("audio in panel") { fixture.delivered.takeIf { it == fixture.samples.size } }
+                main {
+                    assertTrue(field.text.isEmpty())
+                    assertEquals(-1, BaseInputConnection.getComposingSpanStart(field.text))
+                    assertTrue(requireNotNull(label("Готово")).performClick())
+                }
+                val result = await("final note") { field.text.toString().takeIf { it.isNotEmpty() && label("Готово") == null } }
+                main { checkScreenFlag(keys, false) }
+                assertEquals(listOf("сегодня", "хорошая", "погода", "давай", "пойдем", "гулять"),
+                    Regex("\\p{L}+").findAll(result.lowercase().replace('ё', 'е')).map { it.value }.toList())
+            } finally {
+                main { VoiceInput.testAudio = null; Store.set("voiceDelivery", previous.ifEmpty { null }) }
+            }
+        }
+    }
+
+    @Test fun dictationShowsDraftInPanelAndTrainerBeforeDone() {
+        val wav = instrumentation.context.assets.open("ru.wav").use { it.readBytes() }
+        val pcm = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+        check(pcm.getShort(20).toInt() == 1 && pcm.getShort(22).toInt() == 1)
+        check(pcm.getInt(24) == SpeechSegments.RATE && pcm.getShort(34).toInt() == 16)
+        check(wav.decodeToString(36, 40) == "data" && pcm.getInt(40) == wav.size - 44)
+        pcm.position(44)
+        // Speech ends near 4.14 s. Trim only trailing silence so Done, not VAD,
+        // flushes the last syllables and commits the composing region.
+        val fixture = VoiceInput.Fixture(ShortArray(SpeechSegments.RATE * 44 / 10) { pcm.short })
+        main { VoiceInput.testAudio = fixture }
+        try {
+            withKeyboard { _, field, other, keys ->
+                fun View.visible() = isShown && getGlobalVisibleRect(Rect())
+                fun label(text: String) = keys.rootView.tree().filterIsInstance<TextView>()
+                    .firstOrNull { it.visible() && it.text.toString() == text }
+                fun preview(): String? {
+                    val value = field.text.toString()
+                    return value.takeIf {
+                        it.isNotBlank() && field.visible() && label(it) != null &&
+                            BaseInputConnection.getComposingSpanStart(field.text) == 0 &&
+                            BaseInputConnection.getComposingSpanEnd(field.text) == it.length
+                    }
+                }
+                val mic = await("dictation button") {
+                    keys.rootView.tree().firstOrNull {
+                        it.contentDescription?.toString() == "Диктовка" && it.isClickable && it.visible()
+                    }
+                }
+                val start = main {
+                    assertEquals(0, field.length())
+                    assertSame(fixture, VoiceInput.testAudio)
+                    assertTrue("Streaming must be enabled", Store.bool("streaming"))
+                    checkScreenFlag(keys, false)
+                    val now = SystemClock.uptimeMillis()
+                    assertTrue(mic.performClick())
+                    assertTrue("The IME did not start the synthetic input", fixture.started)
+                    checkScreenFlag(keys, true)
+                    now
+                }
+                val first = await("same composing text in panel and Trainer") { preview() }
+                val firstMs = SystemClock.uptimeMillis() - start
+                assertTrue("No early in-field draft", firstMs < 4400)
+                val next = await("a changed preview in both views") { preview()?.takeIf { it != first } }
+                await("end of synthetic speech") { fixture.delivered.takeIf { it == fixture.samples.size } }
+                main {
+                    assertNotNull("Phrase must still be composing before Done", preview())
+                    assertFalse(fixture.finished)
+                    checkScreenFlag(keys, true)
+                    assertTrue(requireNotNull(label("Готово")).performClick())
+                    assertTrue("Done did not flush input", fixture.finished)
+                }
+                val result = await("one committed phrase after Done") {
+                    field.text.toString().takeIf {
+                        it.isNotBlank() && label("Готово") == null &&
+                            BaseInputConnection.getComposingSpanStart(field.text) == -1
+                    }
+                }
+                main { checkScreenFlag(keys, false) }
+                instrumentation.sendStatus(2, Bundle().apply {
+                    putString(Instrumentation.REPORT_KEY_STREAMRESULT,
+                        "\nLAD_IME firstMs=$firstMs first=«$first» next=«$next» final=«$result»\n")
+                })
+                val words = Regex("\\p{L}+").findAll(result.lowercase().replace('ё', 'е'))
+                    .map { it.value }.toList()
+                assertEquals(listOf("сегодня", "хорошая", "погода", "давай", "пойдем", "гулять"), words)
+                instrumentation.waitForIdleSync()
+                main {
+                    assertEquals(result, field.text.toString())
+                    assertEquals(result.length, field.selectionStart)
+                    assertEquals(result.length, field.selectionEnd)
+                    assertEquals(0, other.length())
+                }
+
+                // A second tap in the same editor should reuse only weights. It must not
+                // inherit tokens, cached audio or the first sentence's composing region.
+                val again = VoiceInput.Fixture(fixture.samples.copyOf())
+                val startAgain = main {
+                    VoiceInput.testAudio = again
+                    val button = keys.rootView.tree().first {
+                        it.contentDescription?.toString() == "Диктовка" && it.isClickable && it.visible()
+                    }
+                    val now = SystemClock.uptimeMillis()
+                    assertTrue(button.performClick())
+                    assertTrue(again.started)
+                    checkScreenFlag(keys, true)
+                    now
+                }
+                val repeated = await("a second, independent composing range") {
+                    val text = field.text.toString()
+                    text.takeIf {
+                        it.startsWith(result + " Сегодня") &&
+                            BaseInputConnection.getComposingSpanStart(field.text) == result.length
+                    }
+                }
+                val repeatMs = SystemClock.uptimeMillis() - startAgain
+                main {
+                    assertTrue(requireNotNull(label("Отменить")).performClick())
+                    checkScreenFlag(keys, false)
+                }
+                await("the original committed text after cancelling only the second draft") {
+                    field.text.toString().takeIf {
+                        it == result && label("Отменить") == null &&
+                            BaseInputConnection.getComposingSpanStart(field.text) == -1
+                    }
+                }
+                Engines.worker.submit {}.get(30, java.util.concurrent.TimeUnit.SECONDS)
+                main { assertEquals(result, field.text.toString()) }
+                instrumentation.sendStatus(2, Bundle().apply {
+                    putString(Instrumentation.REPORT_KEY_STREAMRESULT,
+                        "\nLAD_REPEAT firstMs=$repeatMs draft=«$repeated» previousPreserved=true\n")
+                })
+            }
+        } finally {
+            main { VoiceInput.testAudio = null }
+        }
+    }
+
+    @Test fun passwordFieldForcesPrivateModeAndStillAcceptsDirectKeys() = withKeyboard { activity, plain, password, view ->
+        // Only the training screen in this test receives a password field. No real credentials are used.
+        main { password.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        focus(activity, password)
+        await("protected keyboard") {
+            view.rootView.tree().filterIsInstance<TextView>().firstOrNull { it.text.toString() == "Защищённое поле" }
+        }
+        main {
+            val top = view.rootView.tree().filterIsInstance<TextView>().toList()
+            assertFalse(top.any { it.contentDescription?.toString() in listOf("Диктовка", "Редактор", "Эмодзи") })
+            val indicator = top.first { it.text.toString().startsWith("Приватно") }
+            indicator.performClick()
+            val button = requireNotNull(key(view) { it.equals("е", true) || it.equals("e", true) })
+            assertTrue(button.isPassword)
+            assertFalse(button.isLongClickable)
+            touch(view, button)
+        }
+        await("single protected input") { password.length().takeIf { it > 0 } }
+        main {
+            assertEquals(1, password.length())
+            assertEquals(0, plain.length())
+            assertTrue(view.rootView.tree().filterIsInstance<TextView>().any { it.text.toString() == "Защищённое поле" })
+        }
+    }
+}
