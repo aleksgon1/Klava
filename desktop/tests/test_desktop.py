@@ -10,7 +10,7 @@ import numpy as np
 import soxr
 from PySide6.QtCore import QSettings, QThread, Signal, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 from lad.audio import Session
 from lad.controller import Controller
@@ -84,6 +84,16 @@ class ControllerTest(unittest.TestCase):
         while not check() and monotonic() < limit:
             QTest.qWait(10)
         self.assertTrue(check())
+
+    def test_app_name(self):
+        from lad import __version__
+
+        self.assertEqual(self.w.windowTitle(), "Клавдия · Диктовка")
+        title = self.w.findChild(QLabel, "name")
+        self.assertEqual(title.text(), "Клавдия")
+        self.assertEqual(title.toolTip(), f"Клавдия {__version__}")
+        self.w.keys.setChecked(True)
+        self.assertEqual(self.ctrl.keyboard.windowTitle(), "Клавдия · Клавиатура")
 
     def test_default_and_opt_in(self):
         self.assertFalse(self.w.keys.isChecked())

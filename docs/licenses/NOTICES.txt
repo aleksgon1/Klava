@@ -1,16 +1,16 @@
-Лад. Происхождение данных для ввода текста
+Клавдия. Происхождение данных для ввода текста
 
 Словари ru.tsv, en.tsv
 База FrequencyWords, Hermit Dave. Списки ru_50k и en_50k за 2018 год
 построены по OpenSubtitles2018 из проекта OPUS.
 https://github.com/hermitdave/FrequencyWords/tree/master/content/2018
-Изменения для «Лада» включают отбор по алфавиту, добавление слов и
+Изменения для «Клавдии» включают отбор по алфавиту, добавление слов и
 изменение весов. Производные таблицы распространяются под CC BY-SA 4.0.
 https://creativecommons.org/licenses/by-sa/4.0/
 Текст лицензии находится в LICENSE-BY-SA-4.0.txt.
 
 Модели ru.bin, en.bin
-Частоты, биграммы, токенизаторы и веса рассчитаны для «Лада» на открытой
+Частоты, биграммы, токенизаторы и веса рассчитаны для «Клавдии» на открытой
 части Tatoeba CC0 от 12 декабря 2026 года. Использованы только файлы
 rus_sentences_CC0.tsv.bz2 и eng_sentences_CC0.tsv.bz2.
 https://downloads.tatoeba.org/exports/per_language/

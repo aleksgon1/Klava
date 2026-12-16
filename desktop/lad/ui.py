@@ -8,6 +8,7 @@ from PySide6.QtGui import (QColor, QIcon, QKeySequence, QPainter,
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout,
                                QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
+from . import APP_NAME, __version__
 from .art import INK, LOGO, MINT, MUTED, PINK, icon, render
 
 COMBO = "⌃ ⌥ D" if sys.platform == "darwin" else "Ctrl + Alt + D"
@@ -138,7 +139,7 @@ class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("home")
-        self.setWindowTitle("Лад · Диктовка")
+        self.setWindowTitle(f"{APP_NAME} · Диктовка")
         self.setWindowIcon(QIcon(render(LOGO, 128)))
         self.resize(660, 564)
         self.setMinimumSize(562, 454)
@@ -152,7 +153,9 @@ class Window(QWidget):
         mark.setDevicePixelRatio(3)
         logo.setPixmap(mark)
         header.addWidget(logo)
-        header.addWidget(label("Лад", "name"))
+        name = label(APP_NAME, "name")
+        name.setToolTip(f"{APP_NAME} {__version__}")
+        header.addWidget(name)
         header.addWidget(label("Диктовка", "subtitle"))
         header.addStretch()
         header.addWidget(glyph("lock", "#8ce5cf", 16))

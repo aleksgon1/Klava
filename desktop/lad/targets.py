@@ -36,7 +36,7 @@ def logical(x: int, y: int) -> tuple[int, int]:
 
 class Backend:
     available = False
-    reason = "Системный ввод недоступен. Используйте редактор Лада."
+    reason = "Системный ввод недоступен. Используйте редактор Клавдии."
     _down = False
 
     def _mouse_down(self) -> bool:
@@ -139,7 +139,7 @@ def create_backend() -> Backend:
         if sys.platform.startswith("linux"):
             if os.getenv("XDG_SESSION_TYPE", "").lower() == "wayland" or os.getenv("WAYLAND_DISPLAY"):
                 backend = Backend()
-                backend.reason = "В Wayland доступен редактор Лада. Для системного ввода нужен сеанс X11."
+                backend.reason = "В Wayland доступен редактор Клавдии. Для системного ввода нужен сеанс X11."
                 return backend
             if os.getenv("DISPLAY"):
                 from .target_x11 import X11

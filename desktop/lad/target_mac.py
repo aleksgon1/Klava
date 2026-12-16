@@ -50,7 +50,7 @@ class Mac(Backend):
     def __init__(self):
         self.available = bool(ax.AXIsProcessTrusted())
         self.reason = "" if self.available else (
-            "Разрешите Ладу управление в «Конфиденциальность и безопасность» → "
+            "Разрешите Клавдии управление в «Конфиденциальность и безопасность» → "
             "«Универсальный доступ» и перезапустите приложение.")
         self.system = ax.AXUIElementCreateSystemWide()
         ax.AXUIElementSetMessagingTimeout(self.system, 0.3)

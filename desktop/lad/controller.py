@@ -54,6 +54,7 @@ class Controller(QObject):
         super().__init__()
         self.app = QApplication.instance()
         self.backend = backend or create_backend()
+        # Keep the original settings namespace across the application rename.
         self.settings = settings or QSettings("Lad", "Dictation")
         self.session_factory = session_factory
         self.window = w = Window()
@@ -80,10 +81,10 @@ class Controller(QObject):
         self.tray = None
         if not test and QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(w.windowIcon(), self)
-            self.tray.setToolTip("Лад · Диктовка")
+            self.tray.setToolTip(w.windowTitle())
             self.tray.activated.connect(self.tray_click)
             self.menu = QMenu()
-            self.menu.addAction("Открыть Лад", self.restore)
+            self.menu.addAction("Открыть Клавдию", self.restore)
             self.menu.addAction("Начать или завершить диктовку", self.toggle_local)
             self.menu.addSeparator()
             self.menu.addAction("Выйти", self.exit)
@@ -160,7 +161,7 @@ class Controller(QObject):
                 return
             except (RuntimeError, OSError, ValueError):
                 pass
-        w.hint.setText("Выберите доступное поле ввода или вернитесь в редактор Лада.")
+        w.hint.setText("Выберите доступное поле ввода или вернитесь в редактор Клавдии.")
 
     def hide_popup(self):
         self.popup.hide()

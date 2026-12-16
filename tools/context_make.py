@@ -21,7 +21,7 @@ HASH = {
     'ru': '181b90d39926bc991fb90c8cb616e09fb6f8d0157e5190d653752af0e59515e2',
     'en': 'e6e5569bfd078aed816ad7670333e4241b59373014a39783a347d232e7b4d7f3',
 }
-NOTICE = """Context statistics for next-word suggestions, Lad.
+NOTICE = """Context statistics for next-word suggestions, Klavdia.
 Derived from Tatoeba sentence exports, 12 December 2026.
 Contributors to Tatoeba (https://tatoeba.org/en/downloads).
 CC BY 2.0 FR https://creativecommons.org/licenses/by/2.0/fr/

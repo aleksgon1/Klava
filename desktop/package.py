@@ -11,6 +11,8 @@ import sysconfig
 import tarfile
 import zipfile
 
+from lad import APP_NAME, EXECUTABLE, __version__
+
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
@@ -36,7 +38,7 @@ def license_files():
 
     qt = version("PySide6-Essentials")
     notes = [
-        "Лад · Компоненты настольной версии",
+        f"{APP_NAME} {__version__} · Компоненты настольной версии",
         "Исходный код приложения и инструкции по пересборке",
         "https://github.com/aleksgon1/Klava/tree/main/desktop",
         "",
@@ -92,17 +94,17 @@ def make_icon():
     from PySide6.QtGui import QGuiApplication
     from lad.art import LOGO, render
 
-    app = QGuiApplication(["lad-icon", "-platform", "offscreen"])
+    app = QGuiApplication([EXECUTABLE, "-platform", "offscreen"])
     BUILD.mkdir(exist_ok=True)
     if sys.platform == "darwin":
-        folder = BUILD / "Lad.iconset"
+        folder = BUILD / f"{EXECUTABLE}.iconset"
         folder.mkdir(exist_ok=True)
         for edge in (16, 32, 128, 256, 512):
             for scale, suffix in ((1, ""), (2, "@2x")):
                 path = folder / f"icon_{edge}x{edge}{suffix}.png"
                 if not render(LOGO, edge * scale).save(str(path), "PNG"):
                     raise RuntimeError("Cannot render macOS icon")
-        subprocess.run(["iconutil", "-c", "icns", "-o", BUILD / "Lad.icns", folder], check=True)
+        subprocess.run(["iconutil", "-c", "icns", "-o", BUILD / f"{EXECUTABLE}.icns", folder], check=True)
     else:
         # The ICO directory points directly to PNG images at each resolution.
         sizes = (16, 24, 32, 48, 64, 128, 256)
@@ -117,7 +119,7 @@ def make_icon():
             offset = 6 + 16 * len(sizes) + len(payload)
             header.extend(struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(png), offset))
             payload.extend(png)
-        (BUILD / "Lad.ico").write_bytes(header + payload)
+        (BUILD / f"{EXECUTABLE}.ico").write_bytes(header + payload)
     app.quit()
 
 
@@ -158,12 +160,13 @@ def package():
     prepare(check=True)
     make_icon()
     subprocess.run(
-        [sys.executable, "-m", "PyInstaller", "--noconfirm", "Lad.spec"],
+        [sys.executable, "-m", "PyInstaller", "--noconfirm", f"{EXECUTABLE}.spec"],
         cwd=ROOT, check=True, env={**os.environ, "PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR": "1"},
     )
-    bundle = DIST / ("Lad.app" if system == "macOS" else "Lad")
+    bundle = DIST / (f"{EXECUTABLE}.app" if system == "macOS" else EXECUTABLE)
     verify(bundle)
-    target = DIST / f"Lad-{system}-{arch}.{'tar.gz' if system == 'Linux' else 'zip'}"
+    extension = "tar.gz" if system == "Linux" else "zip"
+    target = DIST / f"{EXECUTABLE}-{__version__}-{system}-{arch}.{extension}"
     temp = target.with_suffix(".part")
     if system == "macOS":
         # ditto preserves the framework symlinks on which the app signature depends.

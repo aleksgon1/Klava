@@ -169,7 +169,7 @@ open class HomeBase : Activity() {
 }
 
 internal enum class Section(val title: String) {
-    MAIN("Лад"), SETUP("Подключение"), INPUT("Настройки ввода"), LAYOUT("Раскладка"),
+    MAIN("Клавдия"), SETUP("Подключение"), INPUT("Настройки ввода"), LAYOUT("Раскладка"),
     GESTURES("Жесты"), MODELS("Модели"), SPEECH("Диктовка"), DICTIONARY("Мой словарь"),
     PRIVACY("Приватность")
 }
@@ -313,8 +313,8 @@ class Home : HomeBase() {
                     row.addView(label(text).apply { setPadding(dp(10), 0, 0, 0) })
                     addView(row, params(12))
                 }
-                step(1, connected, if (connected) "Клавиатура включена" else "Включите Лад в настройках Android")
-                step(2, active, if (active) "Лад выбрана для ввода" else "Выберите Лад для ввода")
+                step(1, connected, if (connected) "Клавиатура включена" else "Включите Клавдию в настройках Android")
+                step(2, active, if (active) "Клавдия выбрана для ввода" else "Выберите Клавдию для ввода")
                 step(3, tested, if (tested) "Пробный ввод выполнен" else "Проверьте обе раскладки")
                 if (!connected || section == Section.SETUP) addView(action("Настройки способов ввода", !connected) {
                     openSystem(Settings.ACTION_INPUT_METHOD_SETTINGS)
@@ -344,7 +344,7 @@ class Home : HomeBase() {
             hint("Вернуться к прежней клавиатуре можно через системный выбор способа ввода.")
             return
         }
-        if (active && tested) link("Лад подключена", "Пробное поле и выбор клавиатуры") { show(Section.SETUP) }
+        if (active && tested) link("Клавдия подключена", "Пробное поле и выбор клавиатуры") { show(Section.SETUP) }
         val voice = Store.bool("streaming") || Models.ready("whisper") || Models.ready("giga")
         val edit = Models.ready("qwen")
         link("Модели на устройстве",
@@ -362,7 +362,7 @@ class Home : HomeBase() {
         link("Мой словарь", "Слова, обучение и словарь Android") { show(Section.DICTIONARY) }
         link("Приватность", "Профили приложений и сброс данных") { show(Section.PRIVACY) }
         if (!active || !tested) link("Подключение", "Настройки Android и пробное поле") { show(Section.SETUP) }
-        hint("Лад работает без доступа к сети. Ввод с клавиш, свайп и эмодзи доступны без загрузки моделей.")
+        hint("Клавдия работает без доступа к сети. Ввод с клавиш, свайп и эмодзи доступны без загрузки моделей.")
     }
 }
 
@@ -371,7 +371,7 @@ class MicPermission : HomeBase() {
         super.onCreate(savedInstanceState)
         header("Микрофон для диктовки")
         card {
-            addView(label("Лад распознаёт речь на этом устройстве. Записи не сохраняются."))
+            addView(label("Клавдия распознаёт речь на этом устройстве. Записи не сохраняются."))
             addView(label("После выдачи разрешения вернитесь в нужное поле и нажмите микрофон ещё раз.",
                 15, muted), params(8))
         }

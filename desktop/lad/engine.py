@@ -1,4 +1,4 @@
-"""Streaming GigaAM v4 RNN-T (640 ms), with the same frontend as Лад for Android.
+"""Streaming GigaAM v4 RNN-T (640 ms), with the same frontend as Клавдия for Android.
 
 Use one Engine on one worker. Feed only new samples and replace the displayed
 hypothesis on each update. Recording, downloads and text insertion live elsewhere.

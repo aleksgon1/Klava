@@ -7,7 +7,7 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_delvewheel_libs_directory, collect_submodules
 
 sys.path.insert(0, SPECPATH)
-from lad import __version__
+from lad import APP_NAME, EXECUTABLE, __version__
 from lad.assets import MODEL, PREDICT, STREAM, WORDS
 from package import license_files
 
@@ -20,7 +20,26 @@ hidden = ["sounddevice", "_sounddevice", "_cffi_backend", "soxr.soxr_ext",
           "onnxruntime.capi.onnxruntime_pybind11_state"]
 binaries = []
 portaudio = None
+win_version = None
 if sys.platform == "win32":
+    from PyInstaller.utils.win32 import versioninfo as vi
+
+    parts = tuple(map(int, __version__.split("."))) + (0,)
+    strings = [
+        vi.StringStruct("FileDescription", f"{APP_NAME} · Диктовка"),
+        vi.StringStruct("ProductName", APP_NAME),
+        vi.StringStruct("ProductVersion", __version__),
+        vi.StringStruct("FileVersion", __version__),
+        vi.StringStruct("InternalName", EXECUTABLE),
+        vi.StringStruct("OriginalFilename", f"{EXECUTABLE}.exe"),
+    ]
+    win_version = vi.VSVersionInfo(
+        ffi=vi.FixedFileInfo(filevers=parts, prodvers=parts),
+        kids=[
+            vi.StringFileInfo([vi.StringTable("041904B0", strings)]),
+            vi.VarFileInfo([vi.VarStruct("Translation", [0x0419, 1200])]),
+        ],
+    )
     datas, binaries = collect_delvewheel_libs_directory("soxr", datas=datas)
     # Generate UI Automation bindings in memory on the target machine. Never
     # distribute the build user's generated COM wrappers or other type libraries.
@@ -52,21 +71,22 @@ for entries in (a.binaries, a.datas):
 
 pyz = PYZ(a.pure)
 exe = EXE(
-    pyz, a.scripts, [], exclude_binaries=True, name="Lad",
-    console=False, upx=False,
-    icon=str(root / "build" / "Lad.ico") if sys.platform == "win32" else None,
+    pyz, a.scripts, [], exclude_binaries=True, name=EXECUTABLE,
+    console=False, upx=False, version=win_version,
+    icon=str(root / "build" / f"{EXECUTABLE}.ico") if sys.platform == "win32" else None,
 )
-coll = COLLECT(exe, a.binaries, a.datas, upx=False, name="Lad")
+coll = COLLECT(exe, a.binaries, a.datas, upx=False, name=EXECUTABLE)
 
 if sys.platform == "darwin":
     # PyInstaller applies an ad-hoc signature when no signing identity is provided.
     app = BUNDLE(
-        coll, name="Lad.app", icon=str(root / "build" / "Lad.icns"),
+        coll, name=f"{EXECUTABLE}.app", icon=str(root / "build" / f"{EXECUTABLE}.icns"),
         bundle_identifier="ru.lad.dictation", version=__version__,
         info_plist={
-            "CFBundleDisplayName": "Лад",
+            "CFBundleName": APP_NAME,
+            "CFBundleDisplayName": APP_NAME,
             "CFBundleShortVersionString": __version__,
-            "NSMicrophoneUsageDescription": "Лад использует микрофон для локального распознавания речи.",
+            "NSMicrophoneUsageDescription": f"{APP_NAME} использует микрофон для локального распознавания речи.",
             "NSHighResolutionCapable": True,
         },
     )

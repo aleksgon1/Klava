@@ -1,4 +1,4 @@
-"""A floating, non-activating keyboard for desktop Лад."""
+"""A floating, non-activating keyboard for desktop dictation."""
 
 from pathlib import Path
 from time import monotonic
@@ -7,6 +7,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
+from . import APP_NAME
 from .swipe import Swipe
 
 
@@ -38,7 +39,7 @@ class Keyboard(QWidget):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
-        self.setWindowTitle("Лад · Клавиатура")
+        self.setWindowTitle(f"{APP_NAME} · Клавиатура")
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         # On macOS Tool panels normally disappear when the target app activates.
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)

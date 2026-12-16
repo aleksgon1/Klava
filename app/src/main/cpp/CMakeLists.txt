@@ -9,6 +9,14 @@ set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+# Diagnostics in release builds must not embed the builder's absolute paths.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options(
+        "-ffile-prefix-map=${ENGINE_SOURCE}=vendor/${ENGINE}"
+        "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=app/src/main/cpp"
+        "-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=build/native"
+        "-ffile-prefix-map=${CMAKE_ANDROID_NDK}=android-ndk")
+endif()
 foreach(flag IN ITEMS
         GGML_NATIVE GGML_OPENMP GGML_CCACHE GGML_BACKEND_DL GGML_CPU_KLEIDIAI
         GGML_BUILD_TESTS GGML_BUILD_EXAMPLES GGML_LLAMAFILE

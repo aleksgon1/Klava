@@ -29,7 +29,7 @@ private fun Home.androidDictionary() = openSystem(Settings.ACTION_USER_DICTIONAR
 private fun Home.sendToAndroid(e: Entry) {
     val locale = Locale.forLanguageTag(if (e.ru) "ru-RU" else "en-US")
     if (!enabled()) {
-        confirm("Включите Лад", "Слово останется в личном словаре. Для записи в системный словарь включите клавиатуру.",
+        confirm("Включите Клавдию", "Слово останется в личном словаре. Для записи в системный словарь включите клавиатуру.",
             "Настройки") { openSystem(Settings.ACTION_INPUT_METHOD_SETTINGS) }
         return
     }
@@ -51,7 +51,7 @@ private fun Home.sendToAndroid(e: Entry) {
         }
         if (isFinishing || isDestroyed) return@launch
         val text = if (found) "Слово найдено в системном словаре для ${locale.toLanguageTag()}. Поддержка зависит от клавиатуры."
-            else "Android не подтвердил запись. Слово осталось в Лад. На некоторых устройствах системный словарь закрыт для записи или проверки."
+            else "Android не подтвердил запись. Слово осталось в словаре Клавдии. На некоторых устройствах системный словарь закрыт для записи или проверки."
         dialog().setTitle("Словарь Android").setMessage(text).setPositiveButton("Готово", null)
             .setNeutralButton("Открыть настройки") { _, _ -> androidDictionary() }.show()
     }
@@ -130,7 +130,7 @@ internal fun Home.dictionary() {
                 addView(label("$tag  ·  $origin", 14, muted), params(3))
                 isFocusable = true
                 setOnClickListener {
-                    val labels = arrayOf("Изменить", "Добавить в словарь Android", "Удалить из Лад")
+                    val labels = arrayOf("Изменить", "Добавить в словарь Android", "Удалить из словаря Клавдии")
                     dialog().setTitle(e.word).setItems(labels) { _, which ->
                         when (which) {
                             0 -> editEntry(e, ::refresh)
@@ -175,7 +175,7 @@ internal fun Home.privacy() {
     card {
         addView(label("Защита ввода", 18, ink, true))
         addView(label("В полях пароля клавиатура принимает только нажатия. Для любого другого поля включите «Приватно» на панели, прежде чем вводить чувствительные данные.", 15, muted), params(6))
-        addView(label("Лад не ведёт журнал сообщений. Личные слова и настройки хранятся на устройстве.", 15, muted), params(8))
+        addView(label("Клавдия не ведёт журнал сообщений. Личные слова и настройки хранятся на устройстве.", 15, muted), params(8))
     }
     header("Профили приложений")
     hint("Выбирайте профиль с клавиатуры в нужном приложении. Нажмите привязку ниже, чтобы снять её.")
@@ -203,27 +203,27 @@ internal fun Home.privacy() {
     }, params(10))
     header("Сброс данных")
     body.addView(action("Очистить личный словарь", danger = true) {
-        confirm("Очистить словарь?", "Все изученные и добавленные вручную слова будут удалены из Лад.") {
+        confirm("Очистить словарь?", "Все изученные и добавленные вручную слова будут удалены из словаря Клавдии.") {
             Store.change({ if (!isDestroyed) notice(if (Store.entries.isEmpty()) "Личный словарь очищен." else "Очистить словарь не удалось.") }) { clear() }
         }
     }, params(8))
-    body.addView(action("Сбросить Лад", danger = true) {
+    body.addView(action("Сбросить Клавдию", danger = true) {
         if (files.status.value.busy) {
             notice("Дождитесь завершения работы с файлами.")
-        } else confirm("Сбросить все данные Лад?",
+        } else confirm("Сбросить все данные Клавдии?",
             "Удалятся настройки, личный словарь, привязки и копии моделей в приложении. Системный словарь и исходные файлы не изменятся.",
             "Сбросить") {
             files.remove(Models.all) {
                 Store.reset {
                     if (!isDestroyed && !isFinishing) {
                         notice(if (Store.entries.isEmpty() && Models.all.none { it.path.exists() })
-                            "Данные Лад сброшены." else "Сброс выполнен не полностью.")
+                            "Данные Клавдии сброшены." else "Сброс выполнен не полностью.")
                         show(Section.MAIN)
                     }
                 }
             }
         }
     }, params(8))
-    hint("Отключить Лад и вернуть предыдущую клавиатуру можно в системных настройках ввода.")
+    hint("Отключить Клавдию и вернуть предыдущую клавиатуру можно в системных настройках ввода.")
     body.addView(action("Настройки способов ввода") { openSystem(Settings.ACTION_INPUT_METHOD_SETTINGS) }, params(12))
 }

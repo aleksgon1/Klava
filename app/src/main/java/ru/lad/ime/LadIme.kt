@@ -243,7 +243,11 @@ class LadIme:InputMethodService() {
                 setPadding(px(2),0,px(2),0)
             }}
             candidates.forEach {add(it,1.12f)}
-        } else add(action("Лад · "+if(ru)"RU" else "EN"){menu()},1.3f)
+        } else add(action("Клавдия · "+if(ru)"RU" else "EN"){menu()}.apply {
+            setPadding(px(3),0,px(3),0)
+            setHorizontallyScrolling(false)
+            setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_DIP)
+        },1.6f)
         if(prose)add(iconButton("mic","Диктовка",dark){voice()},.66f)
         add(iconButton("edit","Редактор",dark){editor()},.65f)
         add(iconButton("emoji","Эмодзи",dark){emojis()},.65f)

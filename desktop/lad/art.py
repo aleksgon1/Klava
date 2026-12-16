@@ -1,4 +1,4 @@
-"""Lad's small vector icon set, rendered at the screen's pixel ratio."""
+"""Vector icons rendered at the screen's pixel ratio."""
 from PySide6.QtCore import Qt, QByteArray
 from PySide6.QtGui import QIcon, QPixmap, QPainter
 from PySide6.QtSvg import QSvgRenderer

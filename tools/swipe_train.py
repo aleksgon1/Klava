@@ -1,5 +1,5 @@
 """Train the shared RU/EN gesture ranker from locally available word lists.
-Run python tools/swipe_train.py from Lad. Requires NumPy, no network or GPU.
+Run python tools/swipe_train.py from the repository root. Requires NumPy, no network or GPU.
 """
 
 import os

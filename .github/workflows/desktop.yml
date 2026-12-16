@@ -1,9 +1,9 @@
-name: Lad desktop
+name: Клавдия · сборки для компьютера
 
 on:
   workflow_dispatch:
   push:
-    tags: ['desktop-v*']
+    tags: ['v[0-9]*']
 
 permissions:
   contents: read
@@ -15,14 +15,14 @@ jobs:
       matrix:
         include:
           - os: windows-2025
-            bundle: Lad-Windows-x64.zip
-            executable: dist/Lad/Lad.exe
+            bundle: Windows-x64.zip
+            executable: dist/Klavdia/Klavdia.exe
           - os: macos-latest
-            bundle: Lad-macOS-arm64.zip
-            executable: dist/Lad.app/Contents/MacOS/Lad
+            bundle: macOS-arm64.zip
+            executable: dist/Klavdia.app/Contents/MacOS/Klavdia
           - os: ubuntu-24.04
-            bundle: Lad-Linux-x64.tar.gz
-            executable: dist/Lad/Lad
+            bundle: Linux-x64.tar.gz
+            executable: dist/Klavdia/Klavdia
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -42,13 +42,22 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           # Ignore unrelated third-party package feeds on the hosted image.
-          src="$RUNNER_TEMP/lad-ubuntu.list"
+          src="$RUNNER_TEMP/klavdia-ubuntu.list"
           for suite in noble noble-updates noble-security; do
             echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu $suite main universe"
           done > "$src"
           opts=(-o "Dir::Etc::sourcelist=$src" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
           sudo apt-get "${opts[@]}" update
-          sudo apt-get "${opts[@]}" install -y libportaudio2 libopengl0 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libatspi2.0-0t64 xdotool
+          sudo apt-get "${opts[@]}" install -y libportaudio2 libopengl0 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-keysyms1 libxcb-icccm4 libxcb-shape0 libatspi2.0-0t64 xdotool
+      - name: Check version and archive name
+        id: version
+        shell: bash
+        run: |
+          version=$(python -c 'from lad import __version__; print(__version__)')
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "filename=Klavdia-$version-${{ matrix.bundle }}" >> "$GITHUB_OUTPUT"
       - run: python -m pip install -r requirements.txt "pyinstaller>=6.16,<7"
       - run: python prepare.py
       - run: python -m unittest discover -s tests -v
@@ -58,14 +67,14 @@ jobs:
         run: python -c "import subprocess; subprocess.run(['${{ matrix.executable }}', '--smoke-test'], check=True, timeout=120)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ matrix.bundle }}
-          path: desktop/dist/${{ matrix.bundle }}
+          name: ${{ steps.version.outputs.filename }}
+          path: desktop/dist/${{ steps.version.outputs.filename }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
 
-  publish:
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -76,15 +85,17 @@ jobs:
         with:
           merge-multiple: true
           path: packages
-      - name: Publish checked archives and checksums
+      - name: Stage the desktop archives for the shared release
         working-directory: packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          files=(Lad-Windows-x64.zip Lad-macOS-arm64.zip Lad-Linux-x64.tar.gz)
-          sha256sum "${files[@]}" > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Лад · ${GITHUB_REF_NAME#desktop-v} для компьютера" \
-            --notes 'Потоковая диктовка GigaAM v4 без подключения к сети. Распакуйте архив целиком. Модель уже внутри. Windows x64, macOS Apple Silicon и Linux x64. Сборки без коммерческой подписи. [Инструкция и системные требования](https://github.com/aleksgon1/Klava/tree/main/desktop).' \
-            "${files[@]}" SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          files=("Klavdia-$version-Windows-x64.zip" "Klavdia-$version-macOS-arm64.zip" "Klavdia-$version-Linux-x64.tar.gz")
+          sha256sum "${files[@]}"
+          # Android signing stays on the owner's computer. Publish after adding
+          # the signed APK and verifying a common SHA256SUMS for all four assets.
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Клавдия $version" --notes 'Клавдия для Android, Windows, macOS и Linux.' \
+            "${files[@]}"

@@ -54,7 +54,7 @@ class Session(QThread):
             if isinstance(err, getattr(self.audio, "PortAudioError", ())):
                 self.error = "Проверьте микрофон и разрешение на его использование."
             else:
-                self.error = "Сбой распознавания. Проверьте установку Лада и файлы модели."
+                self.error = "Сбой распознавания. Проверьте установку Клавдии и файлы модели."
                 self.engine = None
         finally:
             if self.engine is not None:
@@ -77,7 +77,7 @@ class Session(QThread):
             last_audio = monotonic()
             while not self.stopping.is_set():
                 if self.overflow.is_set():
-                    raise AudioError("Пропуск звука. Сохранили распознанную часть в окне Лада.")
+                    raise AudioError("Пропуск звука. Сохранили распознанную часть в окне Клавдии.")
                 try:
                     samples = self.blocks.get(timeout=0.15)
                 except Empty:
@@ -98,7 +98,7 @@ class Session(QThread):
             self.engine.accept(convert.resample_chunk(np.empty(0, np.float32), last=True))
         self.text = self.engine.finish()
         if self.overflow.is_set():
-            raise AudioError("Пропуск звука. Проверьте результат в окне Лада.")
+            raise AudioError("Пропуск звука. Проверьте результат в окне Клавдии.")
 
     def _accept(self, samples, convert):
         feed = convert.resample_chunk(samples) if convert else samples

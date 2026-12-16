@@ -6,7 +6,7 @@ from PySide6.QtCore import QLockFile, QSettings, QStandardPaths
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from lad import __version__
+from lad import APP_NAME, __version__
 from lad.art import LOGO, render
 from lad.controller import Controller
 from lad.ui import SHEET
@@ -42,7 +42,8 @@ def smoke(app):
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("Лад")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
     app.setApplicationVersion(__version__)
     app.setWindowIcon(QIcon(render(LOGO, 128)))
     if sys.platform == "win32":
@@ -56,7 +57,7 @@ def main():
     lock = QLockFile(str(folder / "dictation.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock():
-        QMessageBox.information(None, "Лад", "Лад уже запущен. Откройте окно из системного трея.")
+        QMessageBox.information(None, APP_NAME, "Клавдия уже запущена. Откройте окно из системного трея.")
         return 0
     ctrl = Controller()
     ctrl.show()

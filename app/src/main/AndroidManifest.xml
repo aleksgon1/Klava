@@ -2,7 +2,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <application android:name=".LadApp" android:allowBackup="false" android:fullBackupContent="false"
-        android:dataExtractionRules="@xml/privacy" android:label="Лад" android:icon="@drawable/ic_lad"
+        android:dataExtractionRules="@xml/privacy" android:label="Клавдия" android:icon="@drawable/ic_lad"
         android:theme="@style/Lad" android:supportsRtl="true" android:usesCleartextTraffic="false">
         <activity android:name=".Home" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -14,7 +14,7 @@
         <activity android:name=".Trainer" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <service android:name=".SpeechService" android:exported="false" android:process=":speech" />
         <service android:name=".LadIme" android:exported="true" android:permission="android.permission.BIND_INPUT_METHOD"
-                 android:label="Лад · RU и EN">
+                 android:label="Клавдия · RU и EN">
             <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
             <meta-data android:name="android.view.im" android:resource="@xml/method"/>
         </service>

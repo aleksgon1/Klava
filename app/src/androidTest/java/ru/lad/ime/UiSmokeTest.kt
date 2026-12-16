@@ -78,7 +78,7 @@ class UiSmokeTest {
         try {
             val link = await("Home navigation") {
                 val labels = home.window.decorView.tree().filterIsInstance<TextView>().toList()
-                if (labels.none { it.text.toString() == "Лад" }) null
+                if (labels.none { it.text.toString() == "Клавдия" }) null
                 else labels.firstOrNull { it.text.toString() == "Проверить редактор" }
             }
             main {
@@ -106,7 +106,7 @@ class UiSmokeTest {
         try {
             if (trainer is Home) {
                 await("setup visible") {
-                    trainer.window.decorView.tree().filterIsInstance<TextView>().firstOrNull { it.text.toString() == "Лад" }
+                    trainer.window.decorView.tree().filterIsInstance<TextView>().firstOrNull { it.text.toString() == "Клавдия" }
                 }
                 main { trainer.show(Section.SETUP) }
             }

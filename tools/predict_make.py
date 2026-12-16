@@ -1,6 +1,6 @@
 """Build the two independent on-device next-word models and dictionaries offline.
 
-Run from the Lad directory with CPython 3.12 and numpy. All training inputs are
+Run from the repository root with CPython 3.12 and numpy. All training inputs are
 provided separately in tools/predict_source, outside the Android resources.
 """
 import os
