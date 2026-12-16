@@ -1,7 +1,7 @@
 package ru.lad.ime
 
 /** A command or source code is left to direct editing. */
-private object Technical {
+internal object Technical {
     private val cli = Regex(
         """(?im)(?:^|[\s;|>])(?:git|adb|curl|wget|sudo|npm|npx|pip3?|python3?|ssh|scp|rsync|gradlew?|docker|bash|cmd|pwsh|powershell|kubectl|apt|chmod|chown|mkdir|rmdir|rm|mv|cp|echo|ping|ls|cd|del|dir|node|yarn|pnpm|cargo|systemctl|netsh|ipconfig|tracert|brew|dnf|winget|javac|sh)(?:\.exe)?[ \t]+\S"""
     )

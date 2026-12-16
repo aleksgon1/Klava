@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QSettings, QStandardPaths
+from PySide6.QtCore import QLockFile, QSettings, QStandardPaths, QTimer
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -12,8 +12,20 @@ from lad.controller import Controller
 from lad.ui import SHEET
 
 
-def smoke(app):
-    import tempfile
+def instance_lock(folder):
+    """Return an acquired lock, or None only if another instance owns it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(folder / "dictation.lock"))
+    lock.setStaleLockTime(0)
+    # PySide6 requires a timeout. A second launch must never wait for the first.
+    if lock.tryLock(0):
+        return lock
+    if lock.error() == QLockFile.LockError.LockFailedError:
+        return None
+    raise OSError(f"Не удалось создать файл блокировки в папке {folder} ({lock.error().name}).")
+
+
+def smoke(app, folder):
     import numpy as np
     import sounddevice
     from lad.assets import STREAM
@@ -23,21 +35,45 @@ def smoke(app):
     backend = create_backend()
     if sys.platform == "win32" and not backend.available:
         raise RuntimeError("Windows UI Automation unavailable")
-    with tempfile.TemporaryDirectory() as directory:
-        prefs = QSettings(str(Path(directory) / "smoke.ini"), QSettings.IniFormat)
-        ctrl = Controller(Backend(), prefs, test=True)
+    if instance_lock(folder) is not None:
+        raise RuntimeError("A second application acquired the same lock")
+    prefs = QSettings(str(folder / "smoke.ini"), QSettings.IniFormat)
+    ctrl = Controller(Backend(), prefs, test=True)
+    ctrl.show()
+    ctrl.window.keys.setChecked(True)
+    ctrl.window.mic.setChecked(True)
+    ctrl.local_mic()
+    app.processEvents()
+    if not ctrl.keyboard.isVisible() or not ctrl.popup.isVisible():
+        raise RuntimeError("Overlay not available")
+    model = Engine(STREAM)
+    model.accept(np.zeros(16000, dtype=np.float32))
+    model.finish()
+    QTimer.singleShot(0, app.quit)
+    return app.exec()
+
+
+def run(app, folder, *, testing=False):
+    try:
+        lock = instance_lock(folder)
+    except OSError as error:
+        if testing:
+            raise
+        QMessageBox.critical(None, APP_NAME, f"Не удалось открыть папку приложения.\n{error}")
+        return 1
+    if lock is None:
+        if testing:
+            raise RuntimeError("Could not acquire the startup lock")
+        QMessageBox.information(None, APP_NAME, "Клавдия уже запущена. Откройте окно из системного трея.")
+        return 0
+    try:
+        if testing:
+            return smoke(app, folder)
+        ctrl = Controller()
         ctrl.show()
-        ctrl.window.keys.setChecked(True)
-        ctrl.window.mic.setChecked(True)
-        ctrl.local_mic()
-        app.processEvents()
-        if not ctrl.keyboard.isVisible() or not ctrl.popup.isVisible():
-            raise RuntimeError("Overlay not available")
-        model = Engine(STREAM)
-        model.accept(np.zeros(16000, dtype=np.float32))
-        model.finish()
-        ctrl.shutdown()
-    return 0
+        return app.exec()
+    finally:
+        lock.unlock()
 
 
 def main():
@@ -51,17 +87,11 @@ def main():
     app.setStyleSheet(SHEET)
     app.setQuitOnLastWindowClosed(False)
     if "--smoke-test" in sys.argv:
-        return smoke(app)
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            return run(app, Path(directory), testing=True)
     folder = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
-    folder.mkdir(parents=True, exist_ok=True)
-    lock = QLockFile(str(folder / "dictation.lock"))
-    lock.setStaleLockTime(0)
-    if not lock.tryLock():
-        QMessageBox.information(None, APP_NAME, "Клавдия уже запущена. Откройте окно из системного трея.")
-        return 0
-    ctrl = Controller()
-    ctrl.show()
-    return app.exec()
+    return run(app, folder)
 
 
 if __name__ == "__main__":

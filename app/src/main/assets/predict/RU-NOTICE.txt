@@ -1,0 +1,33 @@
+Расширенный русский словарь жестового ввода «Клавдии»
+Источники и изменения
+
+Морфологический словарь OpenCorpora 0.92, ревизия 417150, авторы и
+участники проекта OpenCorpora. Исходные данные по CC BY-SA 3.0.
+https://opencorpora.org/dict.php
+https://creativecommons.org/licenses/by-sa/3.0/
+Использована сборка pymorphy3-dicts-ru 2.4.417150.4580142.
+https://pypi.org/project/pymorphy3-dicts-ru/2.4.417150.4580142/
+
+Частоты и ранжирование слов на основе данных wordfreq 3.1.1,
+Robyn Speer. Данные доступны по CC BY-SA 4.0.
+https://pypi.org/project/wordfreq/3.1.1/
+https://github.com/rspeer/wordfreq/blob/master/NOTICE.md
+https://github.com/rspeer/wordfreq#license
+Источники проекта wordfreq включают Google Books Ngrams
+(https://books.google.com/ngrams), Google Books Syntactic Ngrams,
+Leeds Internet Corpus (University of Leeds Centre for Translation
+Studies, http://corpus.leeds.ac.uk/list.html), участников Wikipedia
+(https://www.wikipedia.org), ParaCrawl (https://paracrawl.eu),
+OPUS OpenSubtitles 2018 и OpenSubtitles (https://www.opensubtitles.org/).
+Свободно доступные SUBTLEX подготовлены Marc Brysbaert и соавторами,
+в числе которых B. New, Q. Cai, E. Keuleers, W. J. van Heuven,
+P. Mandera, M. Buchmeier, M. Conrad, A. M. Jacobs, J. Bölte
+и A. Böhl. http://crr.ugent.be/programs-data/subtitle-frequencies
+Библиография https://github.com/rspeer/wordfreq#references
+
+В «Клавдии» формы отобраны по длине, алфавиту и грамматическим меткам.
+Омонимы объединены, частоты преобразованы в приоритеты для свайпа.
+Добавлены формы современных бытовых и технических слов. Указанные
+источники не несут ответственности за качество полученной адаптации.
+Расширенная таблица распространяется по CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/

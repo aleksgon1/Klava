@@ -1,6 +1,7 @@
 package ru.lad.ime
 
 import java.io.InputStream
+import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.ln
 
@@ -17,9 +18,10 @@ private fun caseLike(word: String, source: String): String = when {
 
 internal class PredictLexicon(
     open: (String) -> InputStream, code: String, val rows: List<String>,
-    val swipeNet: SwipeNet? = null
+    val swipeNet: SwipeNet? = null, map: ((String) -> ByteBuffer)? = null
 ) {
     val model = PredictModel(open("predict/$code.bin"))
+    val forms = FormIndex.load(code, open, map)
     val alphabet = rows.joinToString("")
     private val counts = HashMap<String, Int>(if (code == "ru") 108000 else 76000)
     private val sorted: Array<String>
@@ -62,7 +64,8 @@ internal class PredictLexicon(
     private fun edge(a: Char, b: Char) = (a.code shl 16) or b.code
     fun trajectories(a: Char, b: Char): List<String> = byEnd[edge(a, b)].orEmpty()
     fun frequency(key: String): Int = counts[key] ?: 0
-    fun known(word: String): Boolean = counts.containsKey(word) || alternatives.containsKey(word)
+    fun known(word: String): Boolean = counts.containsKey(word) || alternatives.containsKey(word) ||
+        (forms?.frequency(word) ?: 0) > 0
     fun withYo(word: String): String? = alternatives[word]
     fun neighbors(a: Char, b: Char): Boolean {
         if (a !in alphabet || b !in alphabet) return false
@@ -81,16 +84,18 @@ internal class PredictLexicon(
 
     fun probable(prefix: String): Boolean {
         val index = start(prefix)
-        return index < sorted.size && sorted[index].startsWith(prefix)
+        return index < sorted.size && sorted[index].startsWith(prefix) || forms?.matching(prefix) == true
     }
 }
 
 /** Public requests carry all personal state. No learned word or context is cached here. */
-class Predict(open: (String) -> InputStream) {
+class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
+    constructor(open: (String) -> InputStream) : this(open, null)
     private val net = runCatching { open("predict/swipe.bin").use { SwipeNet(it) } }.getOrNull()
-    private val russian = PredictLexicon(open, "ru", listOf("йцукенгшщзхъ", "фывапролджэ", "ёячсмитьбю"), net)
-    private val english = PredictLexicon(open, "en", listOf("qwertyuiop", "asdfghjkl", "zxcvbnm"), net)
+    private val russian = PredictLexicon(open, "ru", listOf("йцукенгшщзхъ", "фывапролджэ", "ёячсмитьбю"), net, map)
+    private val english = PredictLexicon(open, "en", listOf("qwertyuiop", "asdfghjkl", "zxcvbnm"), net, map)
     private fun language(ru: Boolean) = if (ru) russian else english
+    internal fun known(word: String, ru: Boolean) = language(ru).known(canonical(word))
     private val emoji = PredictEmoji(open)
     val categories: List<String> get() = emoji.categories
     fun emojis(query: String) = emoji.find(query)
@@ -119,11 +124,17 @@ class Predict(open: (String) -> InputStream) {
 
     private fun corrections(
         key: String, db: PredictLexicon, ctx: PredictModel.Context?, profile: String,
+        suggestForms: Boolean = false,
         include: (String, Float) -> Unit
     ) {
         if (key.length !in 3..24 || key.any { it !in db.alphabet } || db.known(key)) return
         fun offer(w: String, bonus: Float) {
-            val count = db.frequency(w)
+            var count = db.frequency(w)
+            // Offer close spelling repairs for longer forms. Avoid probing
+            // the mapped index for every possible arbitrary substitution.
+            if (count == 0 && suggestForms && key.length >= 6 && bonus >= 1.2f) {
+                count = db.forms?.frequency(w) ?: 0
+            }
             if (count == 0 || w.length < 3) return
             val score = .35f * ln(count.toFloat()) + bonus + .32f * (ctx?.lift(w) ?: 0f) +
                 .4f * profileWeight(w, profile)
@@ -194,6 +205,17 @@ class Predict(open: (String) -> InputStream) {
             }
         }
         db.matching(key, ::add)
+        // A rare form may be suggested or protected against replacement, but
+        // cannot by itself trigger an automatic substitution.
+        db.forms?.matching(key) { w, freq ->
+            val bonus = when {
+                w.length == key.length && 'ё' in w -> 18f
+                freq >= 500 && profile == "chat" -> 1.6f
+                else -> 0f
+            }
+            top.add(caseLike(w, prefix), ln(freq.toFloat()) - .25f * (w.length - key.length) +
+                .65f * (ctx?.lift(w) ?: 0f) + bonus)
+        }
         if (ru && 'е' in key) {
             for (i in key.indices) if (key[i] == 'е')
                 db.matching(key.replaceRange(i, i + 1, "ё"), ::add)
@@ -206,7 +228,7 @@ class Predict(open: (String) -> InputStream) {
             val score = if (weight < 2) 6.3f else 16f + ln(weight.toFloat())
             top.add(caseLike(name, prefix), score - .22f * (name.length - prefix.length))
         }
-        corrections(key, db, ctx, profile) { w, value ->
+        corrections(key, db, ctx, profile, suggestForms = true) { w, value ->
             top.add(caseLike(w, prefix), 6.7f + value)
         }
         return top.list()

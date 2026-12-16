@@ -43,6 +43,42 @@ class PredictTest {
         }
     }
 
+    @Test fun expandedFormsWorkForSwipingAndManualTyping() {
+        for ((ru, examples) in listOf(
+            true to listOf("свайпнули", "скриншотами", "репостнуть"),
+            false to listOf("screenshotting", "ghosting", "wouldn't")
+        )) for (word in examples) {
+            assertTrue(word, predictor.known(word, ru))
+            assertNull(word, predictor.correct(word, "", ru, empty, "normal"))
+            for (split in listOf(false, true)) {
+                val map = keys(ru, split)
+                val path = trace(word.filter { it.isLetter() }, map)
+                val options = predictor.swipe(path, map, "", ru, empty, "normal")
+                assertTrue("$word, split=$split, $options", word in options)
+            }
+        }
+        for ((wrong, target) in listOf("скринштоами" to "скриншотами", "screenshtoting" to "screenshotting")) {
+            val ru = target.first() == 'с'
+            fun suggest(key: String) = predictor.suggest(key, "", ru, empty, "normal")
+            assertTrue("$wrong -> ${suggest(wrong)}", target in suggest(wrong))
+            val prefix = target.dropLast(1)
+            assertTrue("$prefix -> ${suggest(prefix)}", target in suggest(prefix))
+            assertTrue(predictor.suggest(prefix, "", ru, empty, "private").isEmpty())
+        }
+    }
+
+    @Test fun invalidOrMissingSupplementDoesNotPreventCoreInput() {
+        for (code in listOf("ru", "en")) {
+            val open = { _: String -> throw java.io.FileNotFoundException() }
+            assertNull(FormIndex.load(code, open, null))
+            assertNull(FormIndex.load(code, open) { java.nio.ByteBuffer.allocate(24) })
+            val index = FormIndex.load(code, { asset(it).inputStream() }, null)!!
+            assertTrue(index.count > if (code == "ru") 2_000_000 else 150_000)
+            assertFalse(index.matching("a"))
+            assertEquals(0, index.frequency("?"))
+        }
+    }
+
     @Test fun personalWordsAreOnlyVisibleInTheSuppliedSnapshot() {
         val personal = mapOf("Кодилия" to 3)
         val keys = keys(true)

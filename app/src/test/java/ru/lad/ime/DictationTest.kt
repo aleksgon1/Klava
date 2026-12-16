@@ -2,8 +2,41 @@ package ru.lad.ime
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.io.File
 
 class DictationTest {
+    @Test fun speechCleanupExamples() {
+        val root = if (File("src/main/assets/predict").isDirectory) File("..") else File(".")
+        val examples = File(root, "tools/fillers_test.tsv").readLines()
+        check(examples.size >= 50)
+        for (line in examples) {
+            val (spoken, expected) = line.split('\t')
+            assertEquals(spoken, expected, Fillers.clean(spoken))
+        }
+        assertEquals("Мы дома.\nЯ зайду.\n\nНет.", Fillers.clean("Мы дома.\nНу, я зайду.\n\nНет."))
+    }
+
+    @Test fun cleanupOnlyAppliesToFinalAutomaticDictation() {
+        val spoken = "Ну, я хочу спросить."
+        val on = Dictation.Fragments("auto", true)
+        assertEquals(spoken, on.next(spoken, false, false, true, true))
+        assertEquals("Я хочу спросить.", on.next(spoken, true, false, true, true))
+        for (mode in listOf("auto", "manual", "literal")) {
+            val raw = "Ну, я хочу спросить вопросительный знак"
+            val expected = Dictation.format(raw, mode, true, true)
+            assertEquals(expected, Dictation.Fragments(mode, false).next(raw, true, false, true, true))
+            if (mode != "auto") assertEquals(expected,
+                Dictation.Fragments(mode, true).next(raw, true, false, true, true))
+        }
+    }
+
+    @Test fun speechOverlapUsesTheUneditedSourceAndIgnoresPreviews() {
+        val fragments = Dictation.Fragments("auto", true)
+        assertEquals("Мы приедем завтра", fragments.next("Мы приедем эээ завтра", true, false, true, false))
+        assertEquals("к обеду", fragments.next("приедем эээ завтра к обеду", false, true, true, false))
+        assertEquals("к вечеру", fragments.next("приедем эээ завтра к вечеру", true, true, true, false))
+    }
+
     private fun manual(text: String, multi: Boolean = true, cap: Boolean = true) =
         Dictation.format(text, "manual", multi, cap)
 

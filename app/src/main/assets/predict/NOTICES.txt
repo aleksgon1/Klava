@@ -9,6 +9,15 @@ https://github.com/hermitdave/FrequencyWords/tree/master/content/2018
 https://creativecommons.org/licenses/by-sa/4.0/
 Текст лицензии находится в LICENSE-BY-SA-4.0.txt.
 
+Расширенные словари ru.klx, en.klx для свайпа и обычного ввода
+Использованы словоформы OpenCorpora, ESDB, Wordnik и UniMorph English,
+частоты wordfreq, а также разговорные дополнения «Клавдии».
+Слова отфильтрованы, объединены, взвешены и упакованы в формат KLX.
+Источники, авторы, лицензии и изменения указаны в RU-NOTICE.txt для
+русского и NOTICE-EN.txt для английского словаря.
+Адаптированные словари распространяются на условиях CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+
 Модель swipe.bin
 Обучена для «Клавдии» на искусственных траекториях по словам из ru.tsv и
 en.tsv (источник и условия указаны выше). Жесты пользователей не собирались.

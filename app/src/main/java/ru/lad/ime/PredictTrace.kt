@@ -85,6 +85,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
         var word = ""
         var shown = ""
         var weight = 0
+        var frequency = 0
         var length = 0f
         var distinct = 0
         var rough = Float.POSITIVE_INFINITY
@@ -160,11 +161,15 @@ internal class PredictTrace(private val db: PredictLexicon) {
     }
 
     /** Keep the most plausible paths before running warping and neural inference. */
-    private val candidates = Array(LIMIT) { Candidate() }
+    // A dense bucket of uncommon inflections must not evict the best common
+    // words before the more accurate path comparison has seen them.
+    private val frequent = Array(LIMIT) { Candidate() }
+    private val extended = Array(LIMIT) { Candidate() }
+    private var candidates = frequent
     private var worst = 0
     private var used = 0
 
-    private fun offer(word: String, shown: String, weight: Int, length: Float, count: Int) {
+    private fun offer(word: String, shown: String, weight: Int, length: Float, count: Int, frequency: Int) {
         val last = word.lastIndex
         val total = lengths[last]
         if (total < .25f || total > 3.8f + 1.9f * length || length > 3.8f + 1.65f * total) return
@@ -186,6 +191,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
         item.word = word
         item.shown = shown
         item.weight = weight
+        item.frequency = frequency
         item.rough = rough
         item.length = total
         item.distinct = count
@@ -203,6 +209,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
         if (points.size !in 2..8192 || points.any { !it.x.isFinite() || !it.y.isFinite() }) return emptyList()
         val length = initialize(points)
         if (!length.isFinite() || length < .4f) return emptyList()
+        candidates = frequent
         used = 0
         val split = keyboard as? SwipeCenters
         val centers = arrayOfNulls<Pair<Float, Float>>(1200)
@@ -238,7 +245,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
         val starts = db.alphabet.filter { start[it.code] != null || (it == 'ё' && start['е'.code] != null) }
         val ends = db.alphabet.filter { end[it.code] != null || (it == 'ё' && end['е'.code] != null) }
 
-        fun test(word: String, shown: String, weight: Int) {
+        fun test(word: String, shown: String, weight: Int, frequency: Int = 0) {
             val alias = 'ё' in word && centers['ё'.code] != centers['е'.code]
             // A single gesture may use both halves. Branch for up to four
             // ambiguous inner keys, but only if the gesture passed both copies.
@@ -275,7 +282,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
                         if (step > .001f) count++
                     }
                 }
-                if (valid) offer(word, shown, weight, length, count)
+                if (valid) offer(word, shown, weight, length, count, frequency)
             }
         }
 
@@ -288,15 +295,34 @@ internal class PredictTrace(private val db: PredictLexicon) {
         for (first in starts) for (last in ends) for (word in db.trajectories(first, last)) {
             if (word !in local) test(word, word, 0)
         }
+        val mainSize = used
+        candidates = extended
+        used = 0
+        db.forms?.candidates(points, ax, ay, length, centers, start, end) { shown, frequency ->
+            if (shown !in local) {
+                val path = if ('-' in shown || '\'' in shown)
+                    shown.replace("-", "").replace("'", "") else shown
+                if (path.length in 2..24) test(path, shown, 0, frequency)
+            }
+        }
 
         val top = mutableListOf<Pair<String, Float>>()
-        for (i in 0 until used) {
-            val item = candidates[i]
+        for (i in 0 until mainSize + used) {
+            val item = if (i < mainSize) frequent[i] else extended[i - mainSize]
             val shape = geometry(item, length)
             if (!shape.isFinite()) continue
-            val freq = db.frequency(item.word)
+            val freq = if (item.frequency > 0) item.frequency else db.frequency(item.shown.lowercase())
             val personalLift = if (item.weight > 0) 2.4f + ln(1f + item.weight.coerceAtMost(100)) else 0f
-            val score = shape + .24f * ln(1f + freq) + .20f * context(item.word) + personalLift
+            // Generated paradigms have far more near-identical paths than the core.
+            val penalty = when {
+                item.frequency == 0 -> 0f
+                item.frequency < 6 -> 2.7f
+                item.frequency < 15 -> 1.8f
+                item.frequency < 500 -> 1.2f
+                else -> .4f
+            }
+            val score = shape + .24f * ln(1f + freq) + .20f * context(item.shown.lowercase()) +
+                personalLift - penalty
             if (top.size == 3 && score <= top.last().second) continue
             val existing = top.indexOfFirst { it.first.equals(item.shown, ignoreCase = true) }
             if (existing >= 0) {

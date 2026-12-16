@@ -1,17 +1,24 @@
 # Ввод и словари «Клавдии»
 
+## Свайп и набор в версии 0.3.3
+
+Базовые списки и новые индексы вместе содержат 2 621 012 русских и 270 859 английских написаний. Разные падежи, спряжения и другие формы одного слова учитываются отдельно. Подробнее о [составе словарей, сборке и проверке свайпа](SwipeForms.md).
+
 ## Модели для версии 0.3.0
 
 Встроенные словари вместе с дополнительными таблицами охватывают 79 042 русских и 54 514 английских слова. Списки дополнены словами из выгрузок Tatoeba. Источники и авторы указаны в `assets/predict/context_AUTHORS.txt`. См. [описание языковых данных](NextWord.md), [нейросеть жестов](SwipeNet.md) и [сравнение с 0.2.1](TypingProbe.md). Для повторной подготовки данных сначала воспроизведите базовую модель, затем добавьте контекстные таблицы и веса жестов по этим инструкциям.
 
-## Базовые данные до 0.3.0
+## Базовые данные и расширения
 
 В каталоге `app/src/main/assets/predict` находятся 48 734 русских и 48 427 английских слов с частотами, два словаря токенов с весами INT8, биграммы и 3 781 эмодзи с аннотациями. Всё работает без сетевых запросов. Переустановка весов речи или корректора на подсказки не влияет.
 
 | Данные | Происхождение и условия |
 |---|---|
 | `ru.tsv`, `en.tsv` | [FrequencyWords](https://github.com/hermitdave/FrequencyWords/tree/master/content/2018), Hermit Dave, материал OPUS OpenSubtitles2018. Списки отобраны по алфавиту. Для некоторых слов дополнены частоты, добавлены технические и разговорные слова. Изменённые таблицы предоставляются по [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). |
-| `ru.bin`, `en.bin` | Обучены с нуля на подмножестве [Tatoeba CC0](https://tatoeba.org/en/downloads) за 12 декабря 2026 года. Входные файлы находятся в [русском](https://downloads.tatoeba.org/exports/per_language/rus/) и [английском](https://downloads.tatoeba.org/exports/per_language/eng/) каталогах с суффиксом `_sentences_CC0.tsv.bz2`. Данные доступны на условиях [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). |
+| `ru.bin`, `en.bin` | Базовые модели обучены с нуля на подмножестве [Tatoeba CC0](https://tatoeba.org/en/downloads) за 12 декабря 2026 года. Входные файлы находятся в [русском](https://downloads.tatoeba.org/exports/per_language/rus/) и [английском](https://downloads.tatoeba.org/exports/per_language/eng/) каталогах с суффиксом `_sentences_CC0.tsv.bz2`. Данные доступны на условиях [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). |
+| ru.klx, en.klx | Расширения для свайпа и дополнения слов по [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Данные и изменения перечислены в [RU-NOTICE.txt](../app/src/main/assets/predict/RU-NOTICE.txt) и [NOTICE-EN.txt](../app/src/main/assets/predict/NOTICE-EN.txt). |
+| Контекст в ru.bin, en.bin и таблицы ru.extra.tsv, en.extra.tsv | Предложения участников Tatoeba по [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/) и CC0. См. [источники и авторов](../app/src/main/assets/predict/context_AUTHORS.txt). |
+| swipe.bin | Обучена на синтетических движениях по словам из FrequencyWords. Условия и изменения описаны в [NOTICES.txt](../app/src/main/assets/predict/NOTICES.txt). |
 | `emoji.tsv` | © Unicode, Inc. Аннотации [CLDR 47](https://github.com/unicode-org/cldr/tree/release-47/common) и набор [Emoji 16.0](https://www.unicode.org/Public/emoji/16.0/emoji-test.txt) сгруппированы и дополнены поисковыми словами. Лицензия Unicode-3.0. |
 
 Атрибуция и полные условия входят в APK в файлах `NOTICES.txt`, `LICENSE-BY-SA-4.0.txt`, `LICENSE-CC0.txt`, `LICENSE-UNICODE`. Отображение новых эмодзи зависит от шрифта Android и приложения, в котором вводится текст.

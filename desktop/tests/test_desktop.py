@@ -5,6 +5,7 @@ import unittest
 import wave
 from pathlib import Path
 from time import monotonic
+from unittest.mock import patch
 
 import numpy as np
 import soxr
@@ -98,6 +99,8 @@ class ControllerTest(unittest.TestCase):
     def test_default_and_opt_in(self):
         self.assertFalse(self.w.keys.isChecked())
         self.assertFalse(self.w.mic.isChecked())
+        self.assertTrue(self.w.fillers.isChecked())
+        self.assertEqual(self.w.fillers.accessibleName(), "Убирать слова-паразиты")
         self.ctrl.local_mic()
         self.assertFalse(self.ctrl.popup.isVisible())
         self.w.mic.setChecked(True)
@@ -110,6 +113,68 @@ class ControllerTest(unittest.TestCase):
         self.assertTrue(self.ctrl.keyboard.isVisible())
         self.ctrl.keyboard.close()
         self.assertFalse(self.w.keys.isChecked())
+
+    @patch("lad.controller.clean_dictation", return_value="Завтра приду.")
+    def test_clean_only_final_dictation_and_preserve_manual_text(self, clean):
+        editor = self.w.editor
+        editor.insertPlainText("Эм, мой текст.")
+        self.ctrl.start()
+        self.until(lambda: editor.toPlainText() == "Эм, мой текст. Вторая фра")
+        self.ctrl.session.text = "Эм, завтра приду."
+        clean.assert_not_called()
+        self.ctrl.stop()
+        self.until(lambda: self.ctrl.session is None)
+        clean.assert_called_once_with("Эм, завтра приду.")
+        self.assertEqual(editor.toPlainText(), "Эм, мой текст. Завтра приду.")
+        editor.undo()
+        self.assertEqual(editor.toPlainText(), "Эм, мой текст.")
+
+    @patch("lad.controller.clean_dictation", return_value="Завтра приду.")
+    def test_external_cleanup_once_even_if_focus_moves(self, clean):
+        for move_focus in (False, True):
+            clean.reset_mock()
+            self.api.sent.clear()
+            self.ctrl.start(self.api.field)
+            self.until(lambda: self.ctrl.popup.preview.text() == "Вторая фра")
+            clean.assert_not_called()
+            self.ctrl.session.text = "Эм, завтра приду."
+            if move_focus:
+                self.api.field = Target(45, 50, 1234, object())
+            self.ctrl.stop()
+            self.until(lambda: self.ctrl.session is None)
+            clean.assert_called_once_with("Эм, завтра приду.")
+            self.assertEqual(self.api.sent, [] if move_focus else ["Завтра приду."])
+            self.assertEqual(self.w.editor.toPlainText(), "Завтра приду." if move_focus else "")
+
+    @patch("lad.controller.clean_dictation")
+    def test_cleanup_opt_out_survives_restart(self, clean):
+        self.w.fillers.click()
+        self.ctrl.settings.sync()
+        settings = QSettings(self.path, QSettings.IniFormat)
+        self.assertEqual(settings.allKeys(), ["remove_fillers"])
+        next_ctrl = Controller(self.api, settings, Utterance, test=True)
+        self.addCleanup(next_ctrl.shutdown)
+        self.assertFalse(next_ctrl.window.fillers.isChecked())
+        next_ctrl.start()
+        self.until(lambda: next_ctrl.window.editor.toPlainText() == "Вторая фра")
+        next_ctrl.session.text = "Эм, завтра приду."
+        next_ctrl.stop()
+        self.until(lambda: next_ctrl.session is None)
+        clean.assert_not_called()
+        self.assertEqual(next_ctrl.window.editor.toPlainText(), "Эм, завтра приду.")
+
+    @patch("lad.controller.clean_dictation")
+    def test_no_cleanup_of_cancelled_or_interrupted_dictation(self, clean):
+        for cancel in (True, False):
+            self.ctrl.start()
+            self.until(lambda: self.w.editor.toPlainText() == "Вторая фра")
+            self.ctrl.session.text = "Эм, завтра"
+            if not cancel:
+                self.ctrl.session.error = "Пропуск звука."
+            self.ctrl.stop(cancel)
+            self.until(lambda: self.ctrl.session is None)
+            clean.assert_not_called()
+            self.assertEqual(self.w.editor.toPlainText(), "" if cancel else "Эм, завтра")
 
     def test_partial_cancel_undo_and_settings(self):
         self.w.editor.setPlainText("Тест")

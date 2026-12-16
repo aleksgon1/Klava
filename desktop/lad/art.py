@@ -18,6 +18,7 @@ PATHS = {
     "close": "M6 6l12 12 M6 18L18 6",
     "tray": "M12 3v11 M7 10l5 5 5-5 M4 16v4h16v-4",
     "check": "M4 12l5 5L20 6",
+    "filter": "M3 5h18L14 13v6l-4 2v-8z",
 }
 LOGO = """<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64">
 <rect x="1" y="1" width="62" height="62" rx="18" fill="#61ebc6"/>

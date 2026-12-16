@@ -68,15 +68,8 @@ class TypingProbeTest {
                 assertEquals(224, chosen.size)
                 // Report coverage only after the sample is fixed, retaining out-of-vocabulary items.
                 val targets = chosen.map { it.word }.toSet()
-                val known = mutableSetOf<String>()
-                for (name in listOf("$code.tsv", "$code.extra.tsv")) {
-                    val file = File(root, "app/src/main/assets/predict/$name")
-                    if (file.isFile) file.forEachLine {
-                        val word = it.substringBefore('\t')
-                        if (word in targets) known.add(word)
-                    }
-                }
-                println("coverage $code known=" + known.size + "/224")
+                val known = targets.count { predict.known(it, code == "ru") }
+                println("coverage $code known=$known/224")
             }
     }
 

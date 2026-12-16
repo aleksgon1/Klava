@@ -666,7 +666,6 @@ class LadIme:InputMethodService() {
     private var draft:VoiceDraft?=null
     private var lastSpoken=""
     private var voiceStatus:TextView?=null
-    private var voiceMode="auto"
     private fun voice(){
         val e=io?:return
         if(!prose || !valid(e) || recording!=null)return
@@ -689,7 +688,8 @@ class LadIme:InputMethodService() {
         generation++
         candidates.forEach {it.text="";it.contentDescription=null;it.setOnClickListener(null)}
         draft=editor
-        voiceMode=Store.string("punctuation","auto")
+        val voiceMode=Store.string("punctuation","auto")
+        val fragments=Dictation.Fragments(voiceMode,Store.bool("removeFillers"))
         val lang=Store.string("language","auto")
         lastSpoken=""
         val id=++take
@@ -716,7 +716,10 @@ class LadIme:InputMethodService() {
             if(valid(e))say(reason)
         }
         val speech=LiveSpeech(applicationContext,streaming,voiceMode!="auto",fallback,lang,
-            onText={text,final,seam-> if(id==take)voiceText(e,editor,text,final,seam)},
+            onText={text,final,seam-> if(id==take) {
+                val part=fragments.next(text,final,seam,field.multi,Store.bool("cap"))
+                voiceText(e,editor,part,final)
+            }},
             onError=::failure,
             onDone={if(id==take)completeVoice(e,editor)},
             onFallback={if(id==take)title.text="●  Резерв · $batchName · по фразам"})
@@ -736,10 +739,8 @@ class LadIme:InputMethodService() {
         checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED &&
         (!checkPosition || editor.current())
 
-    private fun voiceText(e:FieldIO,editor:VoiceDraft,raw:String,final:Boolean,overlap:Boolean) {
+    private fun voiceText(e:FieldIO,editor:VoiceDraft,part:String,final:Boolean) {
         if(!voiceCurrent(e,editor,!editor.deferred)){cancelVoice();hidePanel();return}
-        val text=Dictation.format(raw,voiceMode,field.multi,Store.bool("cap"))
-        val part=if(overlap)Dictation.mergeOverlap(lastSpoken,text) else text
         val left=editor.before
         val gap=part.isNotEmpty() && left.isNotEmpty() && !part.first().isWhitespace() &&
             !left.last().isWhitespace() && left.last() !in "([«@#/-_" &&

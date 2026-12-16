@@ -11,8 +11,8 @@ android {
         applicationId 'ru.lad.ime'
         minSdk 31
         targetSdk 37
-        versionCode 6
-        versionName '0.3.2'
+        versionCode 8
+        versionName '0.3.4'
         ndk { abiFilters (project.hasProperty('pcTest') ? 'x86_64' : 'arm64-v8a') }
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
@@ -31,7 +31,7 @@ android {
             excludes += ["lib/x86/**", "lib/armeabi-v7a/**"]
         }
     }
-    androidResources { noCompress += ["onnx"] }
+    androidResources { noCompress += ["onnx", "klx"] }
     lint { abortOnError true }
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }

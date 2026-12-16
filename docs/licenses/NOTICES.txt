@@ -1,5 +1,10 @@
 Клавдия. Происхождение данных для ввода текста
 
+Ниже сохранены уведомления для базовых таблиц. Полный перечень, включая
+swipe.bin, контекст и словоформы ru.klx и en.klx, находится в каталоге
+app/src/main/assets/predict в файлах NOTICES.txt, RU-NOTICE.txt,
+NOTICE-EN.txt и context_AUTHORS.txt вместе с текстами лицензий.
+
 Словари ru.tsv, en.tsv
 База FrequencyWords, Hermit Dave. Списки ru_50k и en_50k за 2018 год
 построены по OpenSubtitles2018 из проекта OPUS.
@@ -9,7 +14,7 @@ https://github.com/hermitdave/FrequencyWords/tree/master/content/2018
 https://creativecommons.org/licenses/by-sa/4.0/
 Текст лицензии находится в LICENSE-BY-SA-4.0.txt.
 
-Модели ru.bin, en.bin
+Основа моделей ru.bin, en.bin
 Частоты, биграммы, токенизаторы и веса рассчитаны для «Клавдии» на открытой
 части Tatoeba CC0 от 12 декабря 2026 года. Использованы только файлы
 rus_sentences_CC0.tsv.bz2 и eng_sentences_CC0.tsv.bz2.

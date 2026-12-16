@@ -10,6 +10,8 @@ import androidx.room.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import java.io.File
+import java.io.FileInputStream
+import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -65,7 +67,15 @@ object Store {
                 reload()
             }
             ready.complete(Unit)
-            runCatching { predictor=Predict { app.assets.open(it) } }
+            runCatching {
+                predictor = Predict({ app.assets.open(it) }) { name ->
+                    app.assets.openFd(name).use { fd ->
+                        FileInputStream(fd.fileDescriptor).use { input ->
+                            input.channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length)
+                        }
+                    }
+                }
+            }
         }
     }
     private fun reload(invalidate:Boolean=true) {

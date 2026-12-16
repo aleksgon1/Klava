@@ -215,6 +215,10 @@ class Window(QWidget):
         self.keys = self.option(modes, "keys", "Экранная клавиатура",
                                 "Открыть плавающую клавиатуру со свайпом")
         root.addLayout(modes)
+        cleanup = row()
+        self.fillers = self.option(cleanup, "filter", "Убирать слова-паразиты",
+                                   "Применять к русской речи только после завершения диктовки")
+        root.addLayout(cleanup)
         self.hint = label("", "hint")
         self.hint.setWordWrap(True)
         self.hint.setMinimumHeight(34)

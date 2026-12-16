@@ -9,6 +9,8 @@ import struct
 
 import numpy as np
 
+from .forms import FormIndex
+
 
 _N, _BAND, _LIMIT = 32, 5, 48
 _T = np.linspace(0, 1, _N, dtype=np.float32)
@@ -93,6 +95,8 @@ class Swipe:
     def __init__(self, directory: Path, language: str):
         self.net = SwipeNet(directory / "swipe.bin")
         self.alphabet = _ALPHABETS[language]
+        index = directory / (language + ".klx")
+        self.forms = FormIndex(index, language) if index.is_file() else None
         allowed = set(self.alphabet)
         vocab = {}
         for suffix in (".tsv", ".extra.tsv"):
@@ -106,24 +110,31 @@ class Swipe:
                         vocab.setdefault(word, int(freq))
         if not vocab:
             raise ValueError("Empty swipe dictionary")
-        self.words = list(vocab)
-        self.prior = .24 * np.log1p(np.asarray(list(vocab.values()), np.float32))
-        # Use one byte per letter. Repeating the final key adds no arc length.
-        width = max(map(len, self.words))
-        padded = [word.ljust(width, word[-1]) for word in self.words]
-        ids = np.zeros(max(map(ord, self.alphabet)) + 1, np.uint8)
+        self._ids = np.zeros(max(map(ord, self.alphabet)) + 1, np.uint8)
         for i, ch in enumerate(self.alphabet):
-            ids[ord(ch)] = i
-        self.codes = ids[np.asarray(padded, dtype=f"U{width}").view(np.uint32).reshape(-1, width)]
-        if language == "ru":
+            self._ids[ord(ch)] = i
+        self.words, self.prior, self.codes = self._paths(list(vocab), list(vocab.values()))
+
+    def _paths(self, words, weights, *, folded=False):
+        prior = .24 * np.log1p(np.asarray(weights, np.float32))
+        # Long-tail punctuation has no separate gesture. Preserve the original
+        # spelling for display, including apostrophes, hyphens and Ё.
+        paths = [w.replace("-", "").replace("'", "") for w in words] if folded else words
+        if any(len(path) < 2 for path in paths):
+            raise ValueError("Invalid gesture spelling")
+        # Repeating the final key adds no arc length.
+        padded = [path.ljust(24, path[-1]) for path in paths]
+        codes = self._ids[np.asarray(padded, dtype="U24").view(np.uint32).reshape(-1, 24)]
+        if "ё" in self.alphabet:
             # Accept either е or ё when tracing a word spelled with ё.
             special = self.alphabet.index("ё")
-            alias = np.flatnonzero((self.codes == special).any(1))
-            alternate = self.codes[alias]
+            alias = np.flatnonzero((codes == special).any(1))
+            alternate = codes[alias]
             alternate[alternate == special] = self.alphabet.index("е")
-            self.codes = np.concatenate([self.codes, alternate])
-            self.prior = np.concatenate([self.prior, self.prior[alias]])
-            self.words.extend(self.words[i] for i in alias)
+            codes = np.concatenate([codes, alternate])
+            prior = np.concatenate([prior, prior[alias]])
+            words.extend(words[i] for i in alias)
+        return words, prior, codes
 
     def decode(self, points: list[tuple[float, float]],
                centers: dict[str, tuple[float, float]]) -> list[str]:
@@ -142,29 +153,50 @@ class Swipe:
         keys = np.asarray([centers[k] for k in self.alphabet], np.float32)
 
         # Lookup endpoints by letter before materialising any full paths.
-        start = _sq(keys - trace[0])[self.codes[:, 0]]
-        end = _sq(keys - trace[-1])[self.codes[:, -1]]
-        endpoints = start + end
-        ids = np.flatnonzero((start < 2.56) & (end < 2.56) & (endpoints <= 4))
-        xy = keys[self.codes[ids]]
+        start = _sq(keys - trace[0])
+        end = _sq(keys - trace[-1])
+        a, b = start[self.codes[:, 0]], end[self.codes[:, -1]]
+        base = np.flatnonzero((a < 2.56) & (b < 2.56) & (a + b <= 4))
+        codes, prior = self.codes[base], self.prior[base]
+        added = []
+        extra = self.forms.candidates(trace, length, centers) if self.forms is not None else []
+        if extra:
+            words, weights = zip(*extra)
+            added, bonus, paths = self._paths(list(words), weights, folded=True)
+            codes = np.concatenate([codes, paths])
+            prior = np.concatenate([prior, bonus])
+
+        endpoints = start[codes[:, 0]] + end[codes[:, -1]]
+        xy = keys[codes]
         dist = np.zeros(xy.shape[:2], np.float32)
         dist[:, 1:] = _norm(np.diff(xy, axis=1)).cumsum(axis=1)
         total = dist[:, -1]
-        valid = (total >= .25) & (total <= 3.8 + 1.9 * length) & (length <= 3.8 + 1.65 * total)
-        ids, xy, dist = ids[valid], xy[valid], dist[valid]
+        valid = ((total >= .25) & (total <= 3.8 + 1.9 * length) &
+                 (length <= 3.8 + 1.65 * total) & (endpoints <= 4))
+        ids = np.flatnonzero(valid)
+        xy, dist = xy[ids], dist[ids]
         if not len(ids):
             return []
         rough = _sample(xy, dist, _T[_SPARSE]) - trace[_SPARSE]
         penalty = 2.56 * endpoints[ids] + _sq(rough).sum(1)
-        best = np.argpartition(penalty, min(_LIMIT, len(ids)) - 1)[:_LIMIT]
+        # Reserve the original short list for common words. A dense bucket
+        # of rare inflections must not evict them before SwipeNet can rank.
+        def shortlist(cost):
+            if len(cost) <= _LIMIT:
+                return np.arange(len(cost))
+            return np.argpartition(cost, _LIMIT - 1)[:_LIMIT]
+
+        split = np.searchsorted(ids, len(base))
+        best = np.concatenate([shortlist(penalty[:split]), split + shortlist(penalty[split:])])
         ids, xy, dist = ids[best], xy[best], dist[best]
         counts = 1 + (np.diff(dist, axis=1) > .001).sum(1)
         paths = _sample(xy, dist, _T)
         features = _features(trace, length, paths, dist[:, -1], counts)
-        scores = self.net.score(features) + self.prior[ids]
+        scores = self.net.score(features) + prior[ids]
         result = []
         for i in np.argsort(-scores):
-            word = self.words[ids[i]]
+            index = ids[i]
+            word = self.words[base[index]] if index < len(base) else added[index - len(base)]
             if features[i, 15] <= 1.55 and word not in result:
                 result.append(word)
                 if len(result) == 3:

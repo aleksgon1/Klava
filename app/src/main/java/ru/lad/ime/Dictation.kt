@@ -96,6 +96,19 @@ object Dictation {
         return result.toString()
     }
 
+    /** Keep the source for the next audio seam even if some of its words are hidden. */
+    internal class Fragments(private val mode: String, private val clean: Boolean) {
+        private var previous = ""
+
+        fun next(raw: String, final: Boolean, overlap: Boolean, multi: Boolean, cap: Boolean): String {
+            val source = format(raw, mode, multi, cap)
+            val next = if (overlap) mergeOverlap(previous, source) else source
+            if (!final) return next
+            if (source.isNotBlank()) previous = source
+            return if (clean && mode == "auto") Fillers.clean(next) else next
+        }
+    }
+
     /**
      * Only call for overlapping audio segments. Return the uncommitted suffix.
      * With no word timestamps a repeated word is ambiguous, so never discard an isolated

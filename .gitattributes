@@ -2,6 +2,7 @@
 *.bat text eol=crlf
 *.jar binary
 *.bin binary
+*.klx binary
 app/src/main/assets/** -text
 vendor/** -text
 tools/predict_test_*.tsv -text

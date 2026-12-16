@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .assets import PREDICT
 from .audio import Session
+from .fillers import clean_dictation
 from .keyboard import Keyboard
 from .targets import create_backend
 from .ui import Bubble, COMBO, Window
@@ -74,6 +75,8 @@ class Controller(QObject):
         w.mic.setChecked(self.settings.value("mic", False, bool))
         w.mic.toggled.connect(self.mic_mode)
         w.keys.toggled.connect(self.keyboard_mode)
+        w.fillers.setChecked(self.settings.value("remove_fillers", True, bool))
+        w.fillers.toggled.connect(lambda enabled: self.settings.setValue("remove_fillers", enabled))
         self.popup.mic.clicked.connect(self.bubble_clicked)
         self.popup.abort.clicked.connect(self.cancel)
         if not self.backend.available:
@@ -315,7 +318,11 @@ class Controller(QObject):
         w.recording(False)
         w.tray_button.setEnabled(True)
         w.hint.setText(self.home_hint)
-        if task.cancelled or not task.text:
+        text = task.text
+        # On a recording error, text may still be a partial hypothesis.
+        if text and not task.cancelled and not task.error and w.fillers.isChecked():
+            text = clean_dictation(text) or text
+        if task.cancelled or not text:
             if self.draft:
                 self.draft.cancel()
             if not task.cancelled:
@@ -326,13 +333,13 @@ class Controller(QObject):
             try:
                 if task.error:
                     raise RuntimeError(task.error)
-                self.backend.type_text(self.target, task.text)
+                self.backend.type_text(self.target, text)
             except (RuntimeError, OSError, ValueError):
-                w.editor.appendPlainText(task.text)
+                w.editor.appendPlainText(text)
                 self.restore()
                 w.hint.setText(task.error or "Не удалось подтвердить вставку. Текст оставлен здесь.")
         else:
-            self.draft.update(task.text)
+            self.draft.update(text)
             if task.error:
                 w.hint.setText(task.error)
         self.target = self.draft = None

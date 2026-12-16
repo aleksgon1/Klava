@@ -27,7 +27,7 @@ def license_files():
     for folder, names in (
         ("stream", ("LICENSE", "LICENSE-APACHE-2.0", "NOTICE")),
         ("predict", ("LICENSE-BY-SA-4.0.txt", "LICENSE-CC0.txt", "LICENSE-UNICODE",
-                     "NOTICES.txt", "context_AUTHORS.txt")),
+                     "NOTICES.txt", "context_AUTHORS.txt", "RU-NOTICE.txt", "NOTICE-EN.txt")),
     ):
         data.extend((str(assets / folder / name), "assets/" + folder) for name in names)
 
