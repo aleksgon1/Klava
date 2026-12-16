@@ -1,0 +1,10 @@
+/dist/
+/build/
+/.venv/
+*.spec.bak
+*.py[cod]
+*.zip
+*.tar.gz
+*.ini
+*.dmp
+*.lock

@@ -1,0 +1,72 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""Native one-directory build. Run python package.py from this directory."""
+import platform
+import sys
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_delvewheel_libs_directory, collect_submodules
+
+sys.path.insert(0, SPECPATH)
+from lad import __version__
+from lad.assets import MODEL, PREDICT, STREAM, WORDS
+from package import license_files
+
+root = Path(SPECPATH)
+datas = license_files()
+for directory, filenames in ((STREAM, MODEL), (PREDICT, WORDS)):
+    datas.extend((str(directory / name), "assets/" + directory.name) for name in filenames)
+
+hidden = ["sounddevice", "_sounddevice", "_cffi_backend", "soxr.soxr_ext",
+          "onnxruntime.capi.onnxruntime_pybind11_state"]
+binaries = []
+portaudio = None
+if sys.platform == "win32":
+    datas, binaries = collect_delvewheel_libs_directory("soxr", datas=datas)
+    # Generate UI Automation bindings in memory on the target machine. Never
+    # distribute the build user's generated COM wrappers or other type libraries.
+    hidden.extend(collect_submodules("comtypes", filter=lambda name: not name.startswith(
+        ("comtypes.test", "comtypes.gen.", "comtypes.clear_cache")
+    )))
+    suffix = "arm64" if platform.machine().lower() == "arm64" else "64bit"
+    portaudio = f"libportaudio{suffix}.dll"
+elif sys.platform == "darwin":
+    for framework in ("objc", "Foundation", "CoreFoundation", "AppKit",
+                      "ApplicationServices", "HIServices", "Quartz"):
+        hidden.extend(collect_submodules(framework))
+    portaudio = "libportaudio.dylib"
+
+if portaudio:
+    hidden.append("_sounddevice_data")
+
+a = Analysis(
+    [str(root / "main.py")], pathex=[SPECPATH],
+    datas=datas, binaries=binaries, hiddenimports=hidden,
+    excludes=["tkinter", "comtypes.test", "PySide6.QtQml", "PySide6.QtQuick"],
+)
+# The sounddevice hook collects libraries for all operating systems, bitnesses
+# and ASIO. Only ship the native default backend. Linux uses libportaudio2.
+for entries in (a.binaries, a.datas):
+    entries[:] = [entry for entry in entries
+                  if not Path(entry[0]).name.startswith("libportaudio")
+                  or Path(entry[0]).name == portaudio]
+
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz, a.scripts, [], exclude_binaries=True, name="Lad",
+    console=False, upx=False,
+    icon=str(root / "build" / "Lad.ico") if sys.platform == "win32" else None,
+)
+coll = COLLECT(exe, a.binaries, a.datas, upx=False, name="Lad")
+
+if sys.platform == "darwin":
+    # PyInstaller applies an ad-hoc signature when no signing identity is provided.
+    app = BUNDLE(
+        coll, name="Lad.app", icon=str(root / "build" / "Lad.icns"),
+        bundle_identifier="ru.lad.dictation", version=__version__,
+        info_plist={
+            "CFBundleDisplayName": "Лад",
+            "CFBundleShortVersionString": __version__,
+            "NSMicrophoneUsageDescription": "Лад использует микрофон для локального распознавания речи.",
+            "NSHighResolutionCapable": True,
+        },
+    )

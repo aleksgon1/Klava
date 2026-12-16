@@ -1,0 +1,84 @@
+name: Lad desktop
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['desktop-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            bundle: Lad-Windows-x64.zip
+            executable: dist/Lad/Lad.exe
+          - os: macos-15
+            bundle: Lad-macOS-arm64.zip
+            executable: dist/Lad.app/Contents/MacOS/Lad
+          - os: ubuntu-24.04
+            bundle: Lad-Linux-x64.tar.gz
+            executable: dist/Lad/Lad
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+      LAD_TEST_WIN32: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2 libopengl0 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libatspi2.0-0t64 xdotool
+      - run: python -m pip install -r requirements.txt "pyinstaller>=6.16,<7"
+      - run: python prepare.py
+      - run: python -m unittest discover -s tests -v
+      - run: python main.py --smoke-test
+      - run: python package.py
+      - name: Test frozen executable without microphone
+        run: python -c "import subprocess; subprocess.run(['${{ matrix.executable }}', '--smoke-test'], check=True, timeout=120)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.bundle }}
+          path: desktop/dist/${{ matrix.bundle }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          merge-multiple: true
+          path: packages
+      - name: Publish checked archives and checksums
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          files=(Lad-Windows-x64.zip Lad-macOS-arm64.zip Lad-Linux-x64.tar.gz)
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Лад · ${GITHUB_REF_NAME#desktop-v} для компьютера" \
+            --notes 'Потоковая диктовка GigaAM v4 без подключения к сети. Распакуйте архив целиком. Модель уже внутри. Windows x64, macOS Apple Silicon и Linux x64. Сборки без коммерческой подписи. [Инструкция и системные требования](https://github.com/aleksgon1/Klava/tree/main/desktop).' \
+            "${files[@]}" SHA256SUMS
