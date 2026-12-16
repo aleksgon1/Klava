@@ -4,13 +4,13 @@
 
 ## Установка
 
-В [релизах Klava](https://github.com/aleksgon1/Klava/releases) выберите настольную версию и распакуйте архив целиком. Рядом с архивами публикуются контрольные суммы SHA-256. Модель и словари уже внутри.
+В [релизах Klava](https://github.com/aleksgon1/Klava/releases) выберите настольную версию и распакуйте архив целиком. Рядом с архивами публикуются контрольные суммы SHA-256. Модель и словари уже внутри. Прямые ссылки в таблице ведут к версии 0.1.1.
 
 | Система | Архив | Запуск |
 | --- | --- | --- |
-| Windows 10/11 x64 | Lad-Windows-x64.zip | Откройте папку Lad и запустите Lad.exe |
-| macOS 14+ на Apple Silicon | Lad-macOS-arm64.zip | Перенесите Lad.app в «Программы» и откройте его |
-| Linux x64, сборка на Ubuntu 24.04 | Lad-Linux-x64.tar.gz | После распаковки выполните `./Lad/Lad` |
+| Windows 10/11 x64 | [Lad-Windows-x64.zip](https://github.com/aleksgon1/Klava/releases/download/desktop-v0.1.1/Lad-Windows-x64.zip) | Откройте папку Lad и запустите Lad.exe |
+| macOS 14+ на Apple Silicon | [Lad-macOS-arm64.zip](https://github.com/aleksgon1/Klava/releases/download/desktop-v0.1.1/Lad-macOS-arm64.zip) | Перенесите Lad.app в «Программы» и откройте его |
+| Linux x64, сборка на Ubuntu 24.04 | [Lad-Linux-x64.tar.gz](https://github.com/aleksgon1/Klava/releases/download/desktop-v0.1.1/Lad-Linux-x64.tar.gz) | После распаковки выполните `./Lad/Lad` |
 
 У сборок нет коммерческого сертификата Windows и нотариального заверения Apple. Система может предупредить о неизвестном издателе. На macOS используется локальная подпись. Исходники и инструкция по самостоятельной сборке доступны ниже.
 
@@ -19,7 +19,7 @@
 Для Ubuntu 24.04 установите системные библиотеки.
 
 ```sh
-sudo apt install libportaudio2 libopengl0 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libatspi2.0-0t64 xdotool
+sudo apt install libportaudio2 libopengl0 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-keysyms1 libxcb-icccm4 libxcb-shape0 libatspi2.0-0t64 xdotool
 ```
 
 ## Как диктовать
@@ -40,15 +40,7 @@ sudo apt install libportaudio2 libopengl0 libegl1 libxkbcommon-x11-0 libxcb-curs
 
 ## Запуск из исходников
 
-Клонируйте весь репозиторий. Словари, веса свайпа и ведомости SHA-256 общие с Android. В каталоге `desktop` создайте виртуальное окружение с Python 3.12 и активируйте его.
-
-```sh
-python -m venv .venv
-# PowerShell
-.\.venv\Scripts\Activate.ps1
-# macOS или Linux
-source .venv/bin/activate
-```
+Клонируйте весь репозиторий. Словари, веса свайпа и ведомости SHA-256 общие с Android. В каталоге `desktop` создайте виртуальное окружение с Python 3.12 командой `python -m venv .venv`. Для активации выполните `.\.venv\Scripts\Activate.ps1` в PowerShell или `source .venv/bin/activate` на macOS и Linux.
 
 В активном окружении выполните следующие команды.
 
