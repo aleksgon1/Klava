@@ -17,7 +17,7 @@ jobs:
           - os: windows-2025
             bundle: Lad-Windows-x64.zip
             executable: dist/Lad/Lad.exe
-          - os: macos-15
+          - os: macos-latest
             bundle: Lad-macOS-arm64.zip
             executable: dist/Lad.app/Contents/MacOS/Lad
           - os: ubuntu-24.04
@@ -41,8 +41,14 @@ jobs:
           python-version: '3.12'
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libportaudio2 libopengl0 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libatspi2.0-0t64 xdotool
+          # Ignore unrelated third-party package feeds on the hosted image.
+          src="$RUNNER_TEMP/lad-ubuntu.list"
+          for suite in noble noble-updates noble-security; do
+            echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu $suite main universe"
+          done > "$src"
+          opts=(-o "Dir::Etc::sourcelist=$src" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y libportaudio2 libopengl0 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libatspi2.0-0t64 xdotool
       - run: python -m pip install -r requirements.txt "pyinstaller>=6.16,<7"
       - run: python prepare.py
       - run: python -m unittest discover -s tests -v
