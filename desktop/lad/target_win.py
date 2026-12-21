@@ -51,6 +51,62 @@ def _units(text):
     return len(text.encode("utf-16-le")) // 2
 
 
+def _at_chat_end(caret, document):
+    # Chromium can place the caret just beyond DocumentRange.End, or before
+    # the single virtual newline after a placeholder in an empty paragraph.
+    if caret.CompareEndpoints(_START, document, _END) >= 0:
+        return True
+    tail = caret.Clone()
+    tail.MoveEndpointByRange(_END, document, _END)
+    return tail.GetText(3) in ("", "\n", "\r", "\r\n")
+
+
+def _chat_offset(caret, document):
+    """Measure the insertion position without reading the user's draft."""
+    if caret.CompareEndpoints(_START, document, _START) == 0:
+        return 0
+    # UIA can step out of the textbox, so the reported movement alone cannot
+    # give us the distance to its start. Bound the search for long documents.
+    low, high, count = 1, 4096, 16
+    while low <= high:
+        probe = caret.Clone()
+        moved = -probe.MoveEndpointByUnit(_START, _CHARACTER, -count)
+        side = probe.CompareEndpoints(_START, document, _START)
+        if side == 0:
+            return moved
+        if side < 0:
+            high = count - 1
+        else:
+            if moved < count:
+                break
+            low = count + 1
+        count = min(2 * count, (low + high) // 2)
+    return None
+
+
+def _matches_offset(span, document, offset):
+    probe = span.Clone()
+    if offset and probe.MoveEndpointByUnit(_START, _CHARACTER, -offset) != -offset:
+        return False
+    return probe.CompareEndpoints(_START, document, _START) == 0
+
+
+def _chat_span(caret, document, text, offset, at_end):
+    # A contenteditable redraw can detach even a cloned UIA endpoint. Rebuild
+    # the range from the *current* caret in the same field, without selecting
+    # anything. A match elsewhere in the document is never sufficient.
+    if at_end and not _at_chat_end(caret, document):
+        return None
+    units = _units(text)
+    for count in dict.fromkeys((len(text), units)):
+        span = caret.Clone()
+        moved = span.MoveEndpointByUnit(_START, _CHARACTER, -count)
+        if (moved == -count and _matches_offset(span, document, offset)
+                and span.GetText(units + 1) == text):
+            return span
+    return None
+
+
 class WindowsLive(AppendLive):
     """Bind a dictation to the caret and the characters this session supplied."""
     editable = True
@@ -59,12 +115,27 @@ class WindowsLive(AppendLive):
         super().__init__(backend, target)
         self.origin = origin
         self.sent_at = 0.0
+        self.chat_end = False
+        self.chat_offset = None
+        self.placeholder = False
 
     def _span(self):
-        caret = _selection(self.backend.live_pattern(self.target))
+        pattern = self.backend.live_pattern(self.target)
+        caret = _selection(pattern)
         if caret.CompareEndpoints(_START, caret, _END) != 0:
             # An earlier queued replacement can still own the selection.
             return None
+        if self.text and self.chat_offset is not None:
+            document = pattern.DocumentRange
+            span = _chat_span(caret, document, self.text, self.chat_offset, self.chat_end)
+            if span is None and self.placeholder:
+                # The only permitted shift is removal of the whole hint.
+                span = _chat_span(caret, document, self.text, 0, True)
+                if span is not None:
+                    self.chat_offset = 0
+            if span is not None:
+                self.placeholder = False
+            return span
         span = caret.Clone()
         if self.text:
             # Edit and RichEdit disagree on how many UIA characters an emoji
@@ -74,6 +145,14 @@ class WindowsLive(AppendLive):
             span.MoveEndpointByRange(_START, self.origin, _START)
         elif span.CompareEndpoints(_START, self.origin, _START) != 0:
             return None
+        elif getattr(self.target.element, "CurrentFrameworkId", "") == "Chrome":
+            document = pattern.DocumentRange
+            self.chat_end = _at_chat_end(caret, document)
+            self.chat_offset = _chat_offset(caret, document)
+            self.placeholder = (self.chat_end and self.chat_offset != 0
+                                and caret.CompareEndpoints(_START, document, _END) < 0)
+            if self.placeholder and self.chat_offset is None:
+                self.chat_offset = 0
         if self.text and span.GetText(_units(self.text) + 1) != self.text:
             return None
         return span
@@ -81,8 +160,12 @@ class WindowsLive(AppendLive):
     def _verified(self):
         # SendInput queues events. A last, buffered audio packet can arrive
         # before the target processes the previous few characters.
+        deadline = self.sent_at + .060
+        if self.chat_offset is not None and self.text:
+            # A DOM rebuild can also coincide with a later recognition packet.
+            deadline = max(deadline, monotonic() + .060)
         span = self._span()
-        while span is None and monotonic() - self.sent_at < .060:
+        while span is None and monotonic() < deadline:
             sleep(.005)
             span = self._span()
         if span is None:
@@ -124,7 +207,16 @@ class WindowsLive(AppendLive):
             raise RuntimeError("Не удалось подтвердить замену текста.")
         self.backend._check(self.target)
         span.Select()
-        selected = _selection(self.backend.live_pattern(self.target))
+        # Chromium can still report the old collapsed caret just after Select.
+        # Poll the selection only. Never repeat Select or type on a mismatch.
+        deadline = monotonic() + .060
+        while True:
+            selected = _selection(self.backend.live_pattern(self.target))
+            if (selected.CompareEndpoints(_START, selected, _END) != 0 or
+                    selected.CompareEndpoints(_END, span, _END) != 0 or
+                    monotonic() >= deadline):
+                break
+            sleep(.005)
         if (selected.CompareEndpoints(_START, span, _START) != 0 or
                 selected.CompareEndpoints(_END, span, _END) != 0 or
                 selected.GetText(_units(old) + 1) != old):

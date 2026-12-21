@@ -52,8 +52,9 @@ class Range:
         self.edges[endpoint] = other.edges[dest]
 
     def MoveEndpointByUnit(self, endpoint, unit, count):
-        self.edges[endpoint] += count
-        return count
+        before = self.edges[endpoint]
+        self.edges[endpoint] = min(len(self.model.document), max(0, before + count))
+        return self.edges[endpoint] - before
 
     def GetText(self, limit):
         a, b = self.edges
@@ -82,8 +83,10 @@ class LiveInputTests(unittest.TestCase):
         self.api._same = lambda field: field is self.field
         self.api._send = self.send
         self.api._down_key = lambda _: False
-        self.api.live_pattern = lambda target: SimpleNamespace(GetSelection=lambda: SimpleNamespace(
-            Length=1, GetElement=lambda i: Range(self, self.selection)))
+        self.api.live_pattern = lambda target: SimpleNamespace(
+            DocumentRange=Range(self, (0, len(self.document))),
+            GetSelection=lambda: SimpleNamespace(
+                Length=1, GetElement=lambda i: Range(self, self.selection)))
         self.ctrl = Controller(self.api, settings, Recording, test=True)
         self.addCleanup(self.cleanup)
 
@@ -143,6 +146,104 @@ class LiveInputTests(unittest.TestCase):
         self.assertEqual(self.document, "До Раз после")
         self.assertEqual(self.sent, ["Раз"])
         self.assertIn("Раз два", self.ctrl.window.editor.toPlainText())
+
+    def start_chat(self, content, position):
+        self.document = content
+        self.selection = (position, position)
+        self.field = Target(50, 55, self.field.pid, SimpleNamespace(CurrentFrameworkId="Chrome"), 1)
+        self.ctrl.start(self.field)
+
+    def test_chat_placeholder_disappears_and_dom_rebuilds(self):
+        self.start_chat("Ask anything\n", 12)
+        recording = self.ctrl.session
+        with patch.object(self.api, "_send") as first:
+            recording.say("Привет")
+            first.assert_called_once_with(self.field, "Привет", None)
+        # Chromium drops the generated placeholder and replaces the paragraph.
+        self.document = "Привет"
+        self.selection = (6, 6)
+        recording.say("Привет всем")
+        self.assertEqual(self.document, "Привет всем")
+        recording.say("Привет вам!")
+        self.assertEqual(self.document, "Привет вам!")
+        self.ctrl.cancel()
+        self.assertEqual(self.document, "")
+        self.assertEqual(self.sent, [" всем", "ам!", "BackSpace"])
+
+    def test_chat_replaced_node_preserves_existing_message(self):
+        self.start_chat("Уже есть. ", 10)
+        self.ctrl.session.say("Привет")
+        self.ctrl.live.origin.edges = [1, 1]
+        self.ctrl.session.say("Привет всем")
+        self.assertEqual(self.document, "Уже есть. Привет всем")
+        self.ctrl.cancel()
+        self.assertEqual(self.document, "Уже есть. ")
+
+    def test_chat_caret_moved_to_identical_earlier_word_stops(self):
+        self.start_chat("Раз ", 4)
+        self.ctrl.session.say("Раз")
+        self.selection = (3, 3)
+        self.ctrl.session.say("Раз два")
+        self.assertIsNone(self.ctrl.session)
+        self.assertEqual(self.document, "Раз Раз")
+        self.assertEqual(self.sent, ["Раз"])
+
+    def test_chat_middle_never_rebinds_to_matching_end(self):
+        self.start_chat(" Раз", 0)
+        self.ctrl.session.say("Раз")
+        self.selection = (7, 7)
+        self.ctrl.cancel()
+        self.assertEqual(self.document, "Раз Раз")
+        self.assertEqual(self.sent, ["Раз"])
+
+    def test_chat_middle_keeps_both_sides_when_bookmark_is_lost(self):
+        self.start_chat("До  после", 3)
+        self.ctrl.session.say("Привет")
+        self.ctrl.live.origin.edges = [1, 1]
+        self.ctrl.session.say("Привет всем")
+        self.assertEqual(self.document, "До Привет всем после")
+        self.ctrl.cancel()
+        self.assertEqual(self.document, "До  после")
+
+    def test_chat_cancel_never_erases_identical_manual_suffix(self):
+        for before in ("", "Мой текст. "):
+            with self.subTest(before=before):
+                self.start_chat(before, len(before))
+                self.ctrl.session.say("Раз")
+                self.document += " Раз"
+                self.selection = (len(self.document),) * 2
+                self.ctrl.cancel()
+                self.assertEqual(self.document, before + "Раз Раз")
+                self.assertEqual(self.sent, ["Раз"])
+                self.sent.clear()
+
+    def test_chat_selection_lags_one_read_during_cancel(self):
+        self.start_chat("", 0)
+        self.ctrl.session.say("Привет")
+        pattern = self.api.live_pattern
+        pending = [True]
+        def delayed(target):
+            result = pattern(target)
+            if self.selection == (0, 6) and pending:
+                pending.pop()
+                result.GetSelection = lambda: SimpleNamespace(
+                    Length=1, GetElement=lambda i: Range(self, (6, 6)))
+            return result
+        self.api.live_pattern = delayed
+        self.ctrl.cancel()
+        self.assertEqual(self.document, "")
+        self.assertEqual(self.sent, ["Привет", "BackSpace"])
+
+    def test_chat_manual_edit_and_selection_prevent_cancel(self):
+        for selection in ((6, 6), (0, 6)):
+            with self.subTest(selection=selection):
+                self.start_chat("", 0)
+                self.ctrl.session.say("Привет")
+                self.document = "Ответ!" if selection[0] else "Привет"
+                self.selection = selection
+                self.ctrl.cancel()
+                self.assertEqual(self.sent, ["Привет"])
+                self.sent.clear()
 
     def test_field_changed_before_next_packet(self):
         self.ctrl.start(self.field)
