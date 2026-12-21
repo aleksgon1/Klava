@@ -5,6 +5,7 @@ import ctypes as C
 import os
 import sys
 from ctypes import wintypes as W
+from time import monotonic, sleep
 
 from comtypes import COMError
 
@@ -12,6 +13,129 @@ from .targets import Backend, Target, logical
 
 _KEYS = {"BackSpace": 8, "Return": 13, "Left": 37, "Right": 39, "Tab": 9}
 _UP, _UNICODE = 2, 4
+_START, _END, _CHARACTER = 0, 1, 0  # UIA TextPatternRangeEndpoint, TextUnit
+_MOVED = "Курсор или текст изменился. Диктовка остановлена."
+
+
+class AppendLive:
+    """Stream new RNN-T tokens in controls without a verifiable text range.
+
+    Never send Backspace, Ctrl+Z or a repeated prefix to such a control.
+    """
+    editable = False
+
+    def __init__(self, backend, target):
+        self.backend, self.target = backend, target
+        self.text = ""
+
+    def update(self, text):
+        if not text.startswith(self.text):
+            raise RuntimeError("Нельзя безопасно исправить уже введённые слова.")
+        if text != self.text:
+            self.backend.type_text(self.target, text[len(self.text):])
+            self.text = text
+
+    def cancel(self):
+        if self.text:
+            raise RuntimeError("Запись остановлена. Введённые слова остались в поле.")
+
+
+def _selection(pattern):
+    ranges = pattern.GetSelection()
+    if not ranges or ranges.Length != 1:
+        raise RuntimeError(_MOVED)
+    return ranges.GetElement(0)
+
+
+def _units(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+class WindowsLive(AppendLive):
+    """Bind a dictation to the caret and the characters this session supplied."""
+    editable = True
+
+    def __init__(self, backend, target, origin):
+        super().__init__(backend, target)
+        self.origin = origin
+        self.sent_at = 0.0
+
+    def _span(self):
+        caret = _selection(self.backend.live_pattern(self.target))
+        if caret.CompareEndpoints(_START, caret, _END) != 0:
+            # An earlier queued replacement can still own the selection.
+            return None
+        span = caret.Clone()
+        if self.text:
+            # Edit and RichEdit disagree on how many UIA characters an emoji
+            # contains. The original endpoint avoids counting backwards.
+            if caret.CompareEndpoints(_START, self.origin, _START) <= 0:
+                return None
+            span.MoveEndpointByRange(_START, self.origin, _START)
+        elif span.CompareEndpoints(_START, self.origin, _START) != 0:
+            return None
+        if self.text and span.GetText(_units(self.text) + 1) != self.text:
+            return None
+        return span
+
+    def _verified(self):
+        # SendInput queues events. A last, buffered audio packet can arrive
+        # before the target processes the previous few characters.
+        span = self._span()
+        while span is None and monotonic() - self.sent_at < .060:
+            sleep(.005)
+            span = self._span()
+        if span is None:
+            raise RuntimeError(_MOVED)
+        return span
+
+    def update(self, text):
+        if text == self.text:
+            return
+        try:
+            span = self._verified()
+            if text.startswith(self.text):
+                self.backend.type_text(self.target, text[len(self.text):])
+            else:
+                self._revise(span, text)
+            self.sent_at = monotonic()
+            self.text = text
+        except RuntimeError:
+            raise
+        except Exception:
+            raise RuntimeError("Не удалось подтвердить позицию ввода.") from None
+
+    def _revise(self, span, text):
+        # Select only the changed suffix, including for final filler cleanup.
+        # Never send deletion events for a guessed number of characters.
+        common = os.path.commonprefix((self.text, text))
+        if common:
+            suffix = span.Clone()
+            expected = self.text[len(common):]
+            moved = suffix.MoveEndpointByUnit(_START, _CHARACTER, len(common))
+            if moved == len(common) and suffix.GetText(_units(expected) + 1) == expected:
+                span = suffix
+            else:
+                # Combining marks and emoji can count as one or several UIA
+                # units. Use the full verified range instead of guessing.
+                common = ""
+        old = self.text[len(common):]
+        if not old or self.backend.modifiers_down():
+            raise RuntimeError("Не удалось подтвердить замену текста.")
+        self.backend._check(self.target)
+        span.Select()
+        selected = _selection(self.backend.live_pattern(self.target))
+        if (selected.CompareEndpoints(_START, span, _START) != 0 or
+                selected.CompareEndpoints(_END, span, _END) != 0 or
+                selected.GetText(_units(old) + 1) != old):
+            raise RuntimeError(_MOVED)
+        if text == common:
+            self.backend.press(self.target, "BackSpace")
+        else:
+            self.backend.type_text(self.target, text[len(common):])
+
+    def cancel(self):
+        self.update("")
 
 
 class _Keyboard(C.Structure):
@@ -137,14 +261,40 @@ class Windows(Backend):
             return None
         return Target(*self._anchor(element), pid, element, handle)
 
-    def _same(self, target):
+    def _matching_field(self, target):
         front = target.window, target.pid
         if front != self._front():
-            return False
+            return None
         field = self.automation.GetFocusedElement()
-        return (bool(field) and field.CurrentProcessId == target.pid
+        if (field and field.CurrentProcessId == target.pid
                 and bool(self.automation.CompareElements(target.element, field))
-                and self._writable(field) and front == self._front())
+                and self._writable(field) and front == self._front()):
+            return field
+        return None
+
+    def _same(self, target):
+        return self._matching_field(target) is not None
+
+    def live_pattern(self, target):
+        # Win32 Edit can cache stale characters after an equal-length change.
+        # Get a new element and pattern before reading any part of our range.
+        field = self._matching_field(target)
+        if field is None:
+            raise RuntimeError(_MOVED)
+        raw = field.GetCurrentPattern(self.uia.UIA_TextPatternId)
+        return raw.QueryInterface(self.uia.IUIAutomationTextPattern) if raw else None
+
+    def begin_live(self, target):
+        self._check(target)
+        try:
+            pattern = self.live_pattern(target)
+            if pattern:
+                caret = _selection(pattern)
+                if caret.CompareEndpoints(_START, caret, _END) == 0:
+                    return WindowsLive(self, target, caret.Clone())
+        except (COMError, OSError, AttributeError, ValueError, TypeError, RuntimeError):
+            self._check(target)
+        return AppendLive(self, target)
 
     def _send(self, target, text, key):
         # Limit the time between the last check and injection. SendInput queues

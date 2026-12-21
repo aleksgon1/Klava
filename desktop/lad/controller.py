@@ -1,4 +1,5 @@
 """Connect dictation to the local editor or one specific, verified external field."""
+import sys
 from time import monotonic
 
 from PySide6.QtCore import QObject, QPoint, QSettings, QTimer, Qt, QEvent
@@ -59,8 +60,10 @@ class Controller(QObject):
         self.settings = settings or QSettings("Lad", "Dictation")
         self.session_factory = session_factory
         self.window = w = Window()
-        self.popup = Bubble()
+        self.popup = Bubble(settings=self.settings)
         self.keyboard = self.engine = self.session = self.draft = None
+        self.live = self.live_error = None
+        self.stopping = False
         self.target = self.candidate = self.keys_target = None
         self.quitting = self.combo_down = False
         self.started = 0
@@ -68,6 +71,10 @@ class Controller(QObject):
         self.home_hint = (f"Для ввода в другом приложении нажмите {COMBO} в текстовом поле."
                           if self.backend.available else self.backend.reason)
         w.hint.setText(self.home_hint)
+        if sys.platform == "win32" and self.backend.available:
+            self.home_hint = f"Для диктовки прямо у курсора нажмите {COMBO} в нужном поле."
+            w.hint.setText(self.home_hint)
+            w.mic.setToolTip("Щёлкните в поле ввода. Микрофон можно перетащить мышью.")
         w.action.clicked.connect(self.toggle_local)
         w.cancel.connect(self.cancel)
         w.closing.connect(self.exit)
@@ -88,7 +95,7 @@ class Controller(QObject):
             self.tray.activated.connect(self.tray_click)
             self.menu = QMenu()
             self.menu.addAction("Открыть Клавдию", self.restore)
-            self.menu.addAction("Начать или завершить диктовку", self.toggle_local)
+            self.menu.addAction("Начать или завершить диктовку", self.tray_dictate)
             self.menu.addSeparator()
             self.menu.addAction("Выйти", self.exit)
             self.tray.setContextMenu(self.menu)
@@ -118,6 +125,13 @@ class Controller(QObject):
     def tray_click(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self.restore()
+
+    def tray_dictate(self):
+        if sys.platform == "win32" and self.backend.available and not self.session:
+            # Let the tray menu close and Windows return focus to the editor.
+            QTimer.singleShot(120, self.hotkey)
+        else:
+            self.toggle_local()
 
     def mic_mode(self, enabled):
         self.settings.setValue("mic", enabled)
@@ -178,7 +192,8 @@ class Controller(QObject):
             self.popup.show_at(point)
 
     def external_click(self):
-        if self.session or not self.window.mic.isChecked() or self.window.isActiveWindow():
+        if (self.session or self.popup.pointer_down or not self.window.mic.isChecked()
+                or self.window.isActiveWindow()):
             return
         self.candidate = self.backend.probe_click()
         if self.candidate:
@@ -200,8 +215,13 @@ class Controller(QObject):
             if self.started and self.ticks % 6 == 0:
                 elapsed = int(monotonic() - self.started)
                 w.timer.setText(f"{elapsed // 60:02}:{elapsed % 60:02}")
+                if self.live and not self.stopping:
+                    if not self.backend.same_target(self.target):
+                        self.interrupt("Поле ввода изменилось.")
+                    else:
+                        self.popup.update_text(f"Слушаю · {w.timer.text()}")
             return
-        if w.mic.isChecked() and self.backend.clicked():
+        if w.mic.isChecked() and self.backend.clicked() and not self.popup.pointer_down:
             point = QCursor.pos()
             if not any(widget and widget.isVisible() and widget.frameGeometry().contains(point)
                        for widget in (self.popup, self.keyboard)):
@@ -262,8 +282,15 @@ class Controller(QObject):
             return
         self.delay.stop()
         self.hide_popup()
-        self.target = target
         w = self.window
+        self.live_error = None
+        self.stopping = False
+        try:
+            self.live = self.backend.begin_live(target) if target else None
+        except (RuntimeError, OSError, ValueError):
+            self.notify("Поле ввода изменилось. Выберите его снова.")
+            return
+        self.target = target
         self.draft = None if target else Draft(w.editor)
         self.started = 0
         w.timer.setText("00:00")
@@ -276,6 +303,9 @@ class Controller(QObject):
         if target:
             self.popup.show_at(QPoint(target.x, target.y), True)
             self.popup.update_text("Подключаю микрофон…")
+            if self.live:
+                self.popup.abort.setToolTip("Отменить диктовку" if self.live.editable else
+                                          "Остановить запись без удаления введённых слов")
         session = self.session = self.session_factory(self.engine)
         session.opened.connect(self.opened)
         session.level.connect(w.meter.sample)
@@ -284,26 +314,78 @@ class Controller(QObject):
         session.start()
 
     def opened(self):
+        if self.stopping:
+            return
         self.started = monotonic()
         self.window.hint.setText("Идёт диктовка. Нажмите «Готово», чтобы завершить.")
         if self.target:
             self.popup.update_text("Слушаю…")
 
     def preview(self, text):
-        if self.target:
+        if self.live:
+            if self.stopping or not text or self.backend.modifiers_down():
+                return
+            try:
+                self.live.update(text)
+            except (RuntimeError, OSError, ValueError) as exc:
+                self.interrupt(str(exc))
+        elif self.target:
             self.popup.update_text(text)
         elif self.draft:
             self.draft.update(text)
 
+    def interrupt(self, message):
+        # Latch a lost target for the entire session, even if focus comes back.
+        self.live_error = message or "Поле ввода недоступно."
+        self.stop()
+
+    def notify(self, message):
+        self.window.hint.setText(message)
+        if self.tray and not self.window.isActiveWindow():
+            self.tray.showMessage("Клавдия", message)
+
     def stop(self, cancel=False):
         if self.session:
+            self.stopping = True
             self.window.action.setEnabled(False)
             self.popup.mic.setEnabled(False)
+            if self.live:
+                self.popup.update_text("Завершаю…")
             self.window.hint.setText("Завершаю диктовку…")
             self.session.stop(cancel)
 
     def cancel(self):
         self.stop(True)
+
+    def finish_live(self, task, text):
+        live = self.live
+        if task.cancelled:
+            if not self.live_error:
+                try:
+                    live.cancel()
+                except (RuntimeError, OSError, ValueError):
+                    self.notify("Запись остановлена. Введённый текст остался в поле.")
+            return
+        if not text:
+            self.notify(task.error or "Речь не распознана. Проверьте микрофон.")
+            return
+        if self.live_error or task.error:
+            message = self.live_error or task.error
+        else:
+            try:
+                # Without verifiable ranges, cleanup may affect only unsent text.
+                if not live.editable and not text.startswith(live.text):
+                    text = task.text
+                live.update(text)
+                return
+            except (RuntimeError, OSError, ValueError) as exc:
+                message = str(exc)
+        # Don't activate our window over a document the user switched to.
+        # Keep a recovery copy only when some words may be missing.
+        if text != live.text:
+            self.window.editor.appendPlainText(text)
+            message += " Копия диктовки доступна в Клавдии."
+        self.notify(message)
 
     def finished(self):
         task = self.session
@@ -322,7 +404,9 @@ class Controller(QObject):
         # On a recording error, text may still be a partial hypothesis.
         if text and not task.cancelled and not task.error and w.fillers.isChecked():
             text = clean_dictation(text) or text
-        if task.cancelled or not text:
+        if self.live:
+            self.finish_live(task, text)
+        elif task.cancelled or not text:
             if self.draft:
                 self.draft.cancel()
             if not task.cancelled:
@@ -342,10 +426,13 @@ class Controller(QObject):
             self.draft.update(text)
             if task.error:
                 w.hint.setText(task.error)
-        self.target = self.draft = None
+        was_live = self.live is not None
+        self.target = self.draft = self.live = self.live_error = None
+        self.stopping = False
         if self.keyboard and w.keys.isChecked():
             self.keyboard.show()
-        w.editor.setFocus()
+        if not was_live:
+            w.editor.setFocus()
 
     def exit(self):
         self.quitting = True

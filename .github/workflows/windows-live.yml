@@ -1,0 +1,41 @@
+name: Клавдия · Windows x64
+
+on:
+  push:
+    branches: ['windows/live-dictation-0.3.5']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+      LAD_TEST_WIN32: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt "pyinstaller>=6.16,<7"
+      - run: python prepare.py
+      - run: python -m unittest discover -s tests -v
+      - run: python main.py --smoke-test
+      - run: python package.py
+      - name: Проверка запуска без микрофона
+        run: python -c "import subprocess; subprocess.run(['dist/Klavdia/Klavdia.exe', '--smoke-test'], check=True, timeout=120)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Klavdia-0.3.5-Windows-x64
+          path: desktop/dist/Klavdia-0.3.5-Windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

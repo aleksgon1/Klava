@@ -1,7 +1,8 @@
 """Focus-bound external input. Only the focused accessible field is eligible.
 
 Call from the Qt GUI thread. An unavailable backend leaves local editing usable.
-No clipboard, field contents, window titles or typed key history are collected.
+Editable dictation can verify its own inserted range. No clipboard, window
+titles, full field values or typed key history are collected.
 """
 from __future__ import annotations
 
@@ -102,6 +103,10 @@ class Backend:
     def _check(self, target: Target) -> None:
         if not self.same_target(target):
             raise RuntimeError("Поле ввода изменилось или недоступно.")
+
+    def begin_live(self, target: Target):
+        """Only backends with inline dictation override the final-only default."""
+        return None
 
     def type_text(self, target: Target, text: str) -> None:
         if not text:

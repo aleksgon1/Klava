@@ -2,7 +2,7 @@
 import sys
 from collections import deque
 
-from PySide6.QtCore import QPoint, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import (QColor, QIcon, QKeySequence, QPainter,
                            QPalette, QShortcut)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout,
@@ -281,8 +281,12 @@ class Window(QWidget):
 
 
 class Bubble(QWidget):
-    """Idle mic next to a caret or a compact, live transcript during dictation."""
-    def __init__(self):
+    """A non-activating mic that follows the caret until dragged into place."""
+    _POSITION = "mic_position"
+    _DRAG_TIP = "Перетащите микрофон мышью. Правый щелчок вернёт его к курсору."
+    _IDLE_WIDTH = 48
+
+    def __init__(self, settings=None, *, draggable=None):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint |
                          Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
@@ -292,24 +296,127 @@ class Bubble(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self.point = QPoint()
         self.live = False
+        if draggable is None:
+            draggable = sys.platform == "win32"
+        self.draggable = draggable
+        self.settings = settings if draggable else None
+        saved = self.settings.value(self._POSITION) if self.settings is not None else None
+        self._pin = saved if isinstance(saved, QPoint) else None
+        self._mic_offset = QPoint()
+        self._press = None
+        self._dragging = False
         frame = row(self)
         self.card = QFrame()
         frame.addWidget(self.card)
-        bar = row(self.card, 3, 6)
+        self.bar = row(self.card, 3, 6)
         self.mic = button("mic", "Диктовать сюда", color=INK)
         self.mic.setObjectName("float")
         self.mic.setFixedSize(42, 42)
         self.mic.setIconSize(QSize(23, 23))
         self.preview = label("")
-        self.preview.setFixedWidth(236)
+        if not draggable:
+            self.preview.setFixedWidth(236)
         self.abort = button("close", "Отменить")
         for w in (self.mic, self.abort):
             w.setFocusPolicy(Qt.NoFocus)
-        bar.addWidget(self.mic)
-        bar.addWidget(self.preview)
-        bar.addWidget(self.abort)
+        self.bar.addWidget(self.mic)
+        self.bar.addWidget(self.preview, 1 if draggable else 0)
+        self.bar.addWidget(self.abort)
+        if draggable:
+            self.card.setCursor(Qt.OpenHandCursor)
+            self.card.setToolTip(self._DRAG_TIP)
+            for widget in (self, self.card, self.mic, self.preview):
+                widget.installEventFilter(self)
+
+    @property
+    def pointer_down(self):
+        return self._press is not None
+
+    def _clamp(self, point, region):
+        # QRect.right()/bottom() are inclusive. Screen origins can be negative.
+        return QPoint(max(region.left(), min(point.x(), region.right() + 1 - self.width())),
+                      max(region.top(), min(point.y(), region.bottom() + 1 - self.height())))
+
+    def _place(self):
+        pin = self._pin
+        screen = QApplication.screenAt(pin + QPoint(24, 25)) if pin is not None else None
+        if screen is None:
+            # The saved display may have been detached.
+            screen = QApplication.screenAt(self.point) or QApplication.primaryScreen()
+            pin = self.point + QPoint(8, 10)
+            if pin.y() + self.height() > screen.availableGeometry().bottom() + 1:
+                pin.setY(self.point.y() - self.height() - 32)
+        region = screen.availableGeometry()
+        if self.width() > region.width():
+            self.setFixedWidth(region.width())
+        # Grow the status bar leftwards near the right edge so the stop button
+        # stays under the pointer that started dictation.
+        extra = self.width() - self._IDLE_WIDTH
+        flip = pin.x() + self.width() > region.right() + 1 and pin.x() - extra >= region.left()
+        self._mic_offset = QPoint(extra if flip else 0, 0)
+        direction = QHBoxLayout.Direction
+        self.bar.setDirection(direction.RightToLeft if flip else direction.LeftToRight)
+        self.move(self._clamp(pin - self._mic_offset, region))
+
+    def _end_drag(self):
+        if not self.pointer_down:
+            return
+        self._press = None
+        self._dragging = False
+        self.mic.setDown(False)
+        self.mic.setCursor(Qt.PointingHandCursor)
+        self.card.setCursor(Qt.OpenHandCursor)
+
+    def hideEvent(self, event):
+        self._end_drag()
+        super().hideEvent(event)
+
+    def eventFilter(self, widget, event):
+        kind = event.type()
+        if kind == QEvent.UngrabMouse or (kind == QEvent.MouseMove and not event.buttons() & Qt.LeftButton):
+            self._end_drag()
+            return False
+        if kind == QEvent.MouseButtonPress:
+            if event.button() == Qt.RightButton:
+                self._end_drag()
+                self._pin = None
+                if self.settings is not None:
+                    self.settings.remove(self._POSITION)
+                self._place()
+                return True
+            if event.button() == Qt.LeftButton:
+                self._press = event.globalPosition().toPoint()
+                self._origin = self.pos()
+                self.mic.setDown(widget is self.mic)
+                return True
+        if not self.pointer_down or kind not in (QEvent.MouseMove, QEvent.MouseButtonRelease):
+            return False
+        if kind == QEvent.MouseButtonRelease and event.button() != Qt.LeftButton:
+            return False
+
+        point = event.globalPosition().toPoint()
+        delta = point - self._press
+        if not self._dragging and delta.manhattanLength() >= QApplication.startDragDistance():
+            self._dragging = True
+            self.mic.setDown(False)
+            self.mic.setCursor(Qt.ClosedHandCursor)
+            self.card.setCursor(Qt.ClosedHandCursor)
+        if self._dragging:
+            screen = QApplication.screenAt(point) or self.screen()
+            self.move(self._clamp(self._origin + delta, screen.availableGeometry()))
+        if kind == QEvent.MouseButtonRelease:
+            if self._dragging:
+                self._pin = self.pos() + self._mic_offset
+                if self.settings is not None:
+                    self.settings.setValue(self._POSITION, self._pin)
+            click = self.mic.isDown() and self.mic.rect().contains(self.mic.mapFromGlobal(point))
+            self._end_drag()
+            if click:
+                self.mic.click()
+        return True
 
     def show_at(self, anchor, live=False):
+        self._end_drag()
         self.live, self.point = live, anchor
         self.preview.setVisible(live)
         self.abort.setVisible(live)
@@ -317,16 +424,25 @@ class Bubble(QWidget):
         self.mic.setIcon(icon("stop" if live else "mic", INK))
         self.mic.setProperty("active", live)
         self.mic.style().polish(self.mic)
-        self.mic.setToolTip("Завершить и вставить" if live else "Диктовать сюда")
+        if self.draggable:
+            self.preview.clear()
+            action = "Завершить диктовку" if live else "Диктовать сюда"
+            self.mic.setAccessibleName(action)
+            self.mic.setToolTip(action + "\n" + self._DRAG_TIP)
+        else:
+            self.mic.setToolTip("Завершить и вставить" if live else "Диктовать сюда")
         self.card.setObjectName("bubble" if live else "")
         self.card.style().polish(self.card)
-        self.setFixedSize(346 if live else 48, 50)
-        region = (QApplication.screenAt(anchor) or QApplication.primaryScreen()).availableGeometry()
-        x = min(max(anchor.x() + 8, region.left()), region.right() - self.width())
-        y = anchor.y() + 10
-        if y + self.height() > region.bottom():
-            y = anchor.y() - self.height() - 32
-        self.move(x, max(region.top(), y))
+        self.setFixedSize(346 if live else self._IDLE_WIDTH, 50)
+        if self.draggable:
+            self._place()
+        else:
+            region = (QApplication.screenAt(anchor) or QApplication.primaryScreen()).availableGeometry()
+            x = min(max(anchor.x() + 8, region.left()), region.right() - self.width())
+            y = anchor.y() + 10
+            if y + self.height() > region.bottom():
+                y = anchor.y() - self.height() - 32
+            self.move(x, max(region.top(), y))
         self.show()
 
     def update_text(self, text):
