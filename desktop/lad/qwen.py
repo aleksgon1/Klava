@@ -92,7 +92,7 @@ class Qwen:
             str(folder / _EXE), "-m", str(self.model.resolve()), "--offline",
             "--host", _HOST, "--port", str(self._port), "--alias", self._alias,
             "--device", "none", "--fit", "off", "-ngl", "0", "-np", "1", "-c", "2048",
-            "-t", "3", "-tb", "3", "--threads-http", "2", "--timeout", "15",
+            "-t", "3", "-tb", "3", "--threads-http", "2", "--timeout", "65",
             "--cache-ram", "0", "--no-cache-prompt", "--no-cache-idle-slots",
             "--no-context-shift", "--no-mmproj", "--no-ui", "--no-slots", "--log-disable",
         ]
@@ -158,12 +158,12 @@ class Qwen:
         return False
 
     def generate(self, prompt: str, max_tokens: int) -> str:
-        if not self._alive() or not prompt or not 1 <= max_tokens <= 256:
+        if not self._alive() or not prompt or not 1 <= max_tokens <= 640:
             return ""
         try:
             status, result = self._request("/completion", {
                 "prompt": prompt, "n_predict": max_tokens, "temperature": 0, "cache_prompt": False,
-            }, timeout=12)
+            }, timeout=60 if max_tokens > 256 else 12)
             content = result.get("content")
             if (self._alive() and status == 200 and result.get("stop_type") == "eos"
                     and result.get("truncated") is False and isinstance(content, str)):

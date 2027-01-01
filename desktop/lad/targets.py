@@ -1,8 +1,8 @@
 """Focus-bound external input. Only the focused accessible field is eligible.
 
 Call from the Qt GUI thread. An unavailable backend leaves local editing usable.
-Editable dictation can verify its own inserted range. No clipboard, window
-titles, full field values or typed key history are collected.
+Editable dictation verifies its own range. Explicit editing reads only the
+selected passage. No clipboard, window titles or typed key history are collected.
 """
 from __future__ import annotations
 

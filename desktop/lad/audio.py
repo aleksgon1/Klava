@@ -28,6 +28,7 @@ class Session(QThread):
         self.audio = audio
         self.text = self.error = ""
         self.polish = self.cleaned = None
+        self.personalize = None
         self._visible = ""
         self.stopping = Event()
         self.cancelled = False
@@ -110,6 +111,8 @@ class Session(QThread):
         if convert:
             self.engine.accept(convert.resample_chunk(np.empty(0, np.float32), last=True))
         self.text = self.engine.finish()
+        if self.personalize and self.text:
+            self.text = self.personalize(self.text)
         if self.overflow.is_set():
             raise AudioError("Пропуск звука. Проверьте результат в окне Клавдии.")
         if self.polish and self.text and not self.cancelled:
@@ -128,7 +131,8 @@ class Session(QThread):
     def _preview(self):
         # Only this producer emits previews, so a late edit cannot replay
         # an older partial over a longer hypothesis.
-        text = self.polish.preview(self.text) if self.polish else self.text
+        raw = self.personalize(self.text) if self.personalize else self.text
+        text = self.polish.preview(raw) if self.polish else raw
         if text != self._visible:
             self._visible = text
             self.partial.emit(text)

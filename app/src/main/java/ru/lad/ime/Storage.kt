@@ -53,6 +53,7 @@ object Store {
     @Volatile private var prefs=mapOf<String,String>()
     @Volatile var entries=listOf<Entry>()
         private set
+    @Volatile private var personalInput=PersonalInput(emptyList())
     @Volatile var predictor:Predict?=null
         private set
     val ready=CompletableDeferred<Unit>()
@@ -80,6 +81,7 @@ object Store {
     }
     private fun reload(invalidate:Boolean=true) {
         entries=dict.all()
+        personalInput=PersonalInput(entries)
         if(invalidate)changed.incrementAndGet()
     }
     fun string(k:String,def:String="")=prefs[k]?:def
@@ -94,10 +96,44 @@ object Store {
         } } }
     }
     fun profiles()=prefs.filterKeys{it.startsWith("app.")}
-    fun personal(ru:Boolean,profile:String) = entries.filter { it.ru==ru && (it.scope=="manual"||it.scope==profile) }
-        .sortedBy { it.weight }.associate { it.word to it.weight }
-    fun names()=entries.filter { it.scope=="manual" || (it.weight>=2 && it.word.any(Char::isUpperCase)) }
+    fun personal(ru:Boolean,profile:String,history:Boolean=true):Map<String,Int> {
+        if(profile=="private" || profile=="code")return emptyMap()
+        val learned=history && bool("learn",false)
+        return entries.filter { it.ru==ru && (it.scope=="manual" || learned &&
+            (it.scope==profile || it.weight>=2 && it.scope.startsWith("swap:$profile:"))) }
+            .sortedBy { it.weight }.associate { it.word to it.weight }
+    }
+    fun personalize(text:String,profile:String)=personalInput.replace(text,profile,bool("learn",false))
+    fun continuations(ru:Boolean,profile:String,context:String)=
+        if(bool("learn",false) && bool("learnPhrases",false))personalInput.context(profile,ru,context) else emptyMap()
+    fun names()=entries.filter { it.scope=="manual" || (bool("learn",false) && !it.scope.startsWith("phrase:") &&
+        it.weight>=2 && it.word.any(Char::isUpperCase)) }
         .mapTo(mutableSetOf()) { it.word }
+    fun correction(old:String,new:String,profile:String) {
+        if(!bool("learn",false) || profile in listOf("code","private") || !PersonalInput.replacement(old,new))return
+        val key="swap:$profile:"+old.lowercase()
+        val reverse="swap:$profile:"+new.lowercase()
+        val ru=new.first().lowercaseChar() !in 'a'..'z'
+        change(invalidate=false) {
+            val previous=entries.firstOrNull { it.scope==key }
+            val weight=if(previous?.word.equals(new,true)) previous!!.weight+1 else 1
+            if(previous!=null && previous.word!=new)delete(previous)
+            entries.firstOrNull { it.scope==reverse && it.word.equals(old,true) }?.let { delete(it) }
+            put(Entry(new,ru,key,minOf(50,weight)))
+        }
+    }
+    fun learnPhrase(words:String,ru:Boolean,profile:String) {
+        if(!bool("learn",false) || !bool("learnPhrases",false) || profile in listOf("code","private"))return
+        val parts=words.split(' ')
+        if(parts.size !in 2..3 || !parts.all { Predict.canLearn(it) })return
+        val key="phrase:$profile"
+        change(invalidate=false) {
+            val phrases=entries.filter { it.scope==key && it.ru==ru }
+            val count=phrases.firstOrNull { it.word==words }?.weight ?: 0
+            if(count==0 && phrases.size>=512)delete(phrases.last())
+            put(Entry(words,ru,key,minOf(50,count+1)))
+        }
+    }
     fun add(e:Entry,old:Entry?=null,then:()->Unit={})=change(then){ put(e); if(old!=null && (old.word!=e.word || old.ru!=e.ru || old.scope!=e.scope)) delete(old) }
     fun learn(word:String,ru:Boolean,profile:String) {
         if(!Predict.canLearn(word) || !bool("learn",false) || profile in listOf("code","private")) return

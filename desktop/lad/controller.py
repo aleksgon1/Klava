@@ -11,9 +11,14 @@ from .assets import PREDICT
 from .audio import Session
 from .fillers import clean_dictation
 from .keyboard import Keyboard
+from .dictionary import DictionaryDialog, EditorLearning
+from .personal import Personal
 from .polish import Polish
 from .qwen import MODEL_NAME, MODEL_SIZE, runtime_dir
 from .review import RepairReview
+from .spoken_tools import format_spoken
+from .writing import STYLES
+from .writing_ui import Preferences, WritingPanel
 from .warm import WarmModels
 from .targets import create_backend
 from .ui import Bubble, COMBO, Window
@@ -63,6 +68,8 @@ class Controller(QObject):
         self.backend = backend or create_backend()
         # Keep the original settings namespace across the application rename.
         self.settings = settings or QSettings("Lad", "Dictation")
+        self.personal = Personal(self.settings)
+        self._virtual_input = False
         self.session_factory = session_factory
         self.window = w = Window()
         self.popup = Bubble(settings=self.settings)
@@ -87,13 +94,27 @@ class Controller(QObject):
         w.mic.setChecked(self.settings.value("mic", False, bool))
         w.mic.toggled.connect(self.mic_mode)
         w.keys.toggled.connect(self.keyboard_mode)
+        self.learning = EditorLearning(w.editor, self.personal,
+                                       lambda: not self.session and not self._virtual_input)
+        w.editor.cursorPositionChanged.connect(self.local_keys_changed, Qt.QueuedConnection)
         w.fillers.setChecked(self.settings.value("remove_fillers", True, bool))
         w.fillers.toggled.connect(lambda enabled: self.settings.setValue("remove_fillers", enabled))
         self.model_path = None
+        self.writer = None
+        self.style = "normal"
+        self.edit_pressed = False
         self.review = None
         self.models = WarmModels() if sys.platform == "win32" else None
         if sys.platform == "win32":
             self.review = RepairReview()
+            self.writer = WritingPanel(self)
+            self.show_style()
+            w.styles.clicked.connect(self.preferences)
+            w.writing.clicked.connect(lambda: self.open_passage(True))
+            w.dictionary.clicked.connect(self.open_dictionary)
+            if not self.backend.available:
+                self.edit_key = QShortcut(QKeySequence("Ctrl+Alt+E"), w,
+                                          activated=lambda: self.open_passage(True))
             w.repairs.setChecked(self.settings.value("fix_repairs", True, bool))
             w.repairs.toggled.connect(self.repair_mode)
             folder = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
@@ -188,6 +209,66 @@ class Controller(QObject):
         self.refresh_model()
         w.hint.setText("Qwen выбран. Проверю файл при первом вводе или запуске диктовки.")
 
+    def show_style(self):
+        style = self.settings.value("voice_style", "normal", str)
+        self.style = style if style in STYLES else "normal"
+        self.window.styles.setText("Стиль и команды" if self.style == "normal" else STYLES[self.style] + "  ▾")
+
+    def preferences(self):
+        if self.session:
+            return
+        self.writer.dismiss()
+        dialog = Preferences(self)
+        dialog.exec()
+
+    def open_passage(self, local=False):
+        if self.session or not self.writer:
+            return
+        if self.writer.isVisible():
+            self.writer.dismiss()
+            return
+        self.review.dismiss()
+        self.hide_popup()
+        self.delay.stop()
+        editor = self.window.editor
+        if local or self.window.isActiveWindow():
+            cursor = editor.textCursor()
+            doc = editor.document()
+            revision = doc.revision()
+            start, end = cursor.selectionStart(), cursor.selectionEnd()
+            whole = not cursor.hasSelection()
+            source = editor.toPlainText() if whole else cursor.selectedText().replace("\u2029", "\n")
+            if not source.strip() or len(source) > 32000:
+                self.notify("Выделите текст длиной до 32 000 символов.")
+                return
+            def valid():
+                now = editor.textCursor()
+                return (self.window.isVisible() and self.window.isActiveWindow() and
+                        doc.revision() == revision and (start, end) == (now.selectionStart(), now.selectionEnd()))
+            def write(value):
+                if valid():
+                    c = editor.textCursor()
+                    if whole:
+                        c.select(QTextCursor.Document)
+                    self._virtual_input = True
+                    try:
+                        c.insertText(value)
+                        editor.setTextCursor(c)
+                    finally:
+                        self._virtual_input = False
+            anchor = editor.viewport().mapToGlobal(editor.cursorRect().bottomRight())
+        else:
+            target = self.backend.probe()
+            try:
+                if not target:
+                    raise ValueError()
+                source, valid, write = self.backend.selected_passage(target)
+            except Exception:
+                self.notify("Выделите текст в доступном для правки поле и нажмите Ctrl + Alt + E.")
+                return
+            anchor = QPoint(target.x, target.y)
+        self.writer.present(source, anchor, valid, write)
+
     def show(self):
         self.window.show()
         if self.settings.value("keyboard", False, bool):
@@ -217,9 +298,22 @@ class Controller(QObject):
         if not self.backend.available:
             self.window.hint.setText(self.backend.reason)
 
+    def open_dictionary(self):
+        if self.session:
+            return
+        restore = self.keyboard and self.keyboard.isVisible()
+        if restore:
+            self.keyboard.hide()
+        dialog = DictionaryDialog(self.personal, self.window)
+        dialog.exec()
+        dialog.deleteLater()
+        if restore and self.window.keys.isChecked() and not self.session:
+            self.keyboard.show()
+
     def keyboard_mode(self, enabled):
         if enabled and self.keyboard is None:
-            self.keyboard = Keyboard(PREDICT)
+            self.keyboard = Keyboard(PREDICT, self.personal)
+            self.keyboard.prepare_target = self.keyboard_target
             self.keyboard.visibility.connect(self.keyboard_visibility)
             self.keyboard.dismissed.connect(lambda: self.window.keys.setChecked(False))
             self.keyboard.typed.connect(self.insert)
@@ -229,6 +323,29 @@ class Controller(QObject):
         self.settings.setValue("keyboard", enabled)
         if enabled and self.window.isActiveWindow():
             self.window.editor.setFocus()
+            self.local_keys_changed()
+
+    def local_keys_changed(self):
+        if (not self.session and self.keyboard and self.keyboard.isVisible()
+                and self.window.isActiveWindow()):
+            self.keyboard_target()
+
+    def keyboard_target(self):
+        # Revalidate synchronously before a tap, including the interval between timer ticks.
+        local = self.window.isActiveWindow()
+        if self.keys_target and (local or not self.backend.same_target(self.keys_target)):
+            self.keyboard.clear_candidates()
+            self.keys_target = None
+        if local:
+            c = self.window.editor.textCursor()
+            if c.hasSelection():
+                self.keyboard.local_context("")
+            else:
+                c.setPosition(max(0, c.position()-256), QTextCursor.KeepAnchor)
+                self.keyboard.local_context(c.selectedText().replace("\u2029", "\n"))
+        elif not self.keys_target:
+            self.keyboard.clear_candidates()
+            self.keys_target = self.backend.probe()
 
     def keyboard_visibility(self, visible):
         if self.models and not self.session and not self.quitting:
@@ -243,7 +360,10 @@ class Controller(QObject):
             self.models.prepare_editor(self.model_path)
 
     def insert(self, text, key=None):
-        if self.session:
+        if self.session or (self.keys_target and not self.backend.same_target(self.keys_target)):
+            if self.keyboard:
+                self.keyboard.reject_input()
+            self.keys_target = None
             return
         w = self.window
         if w.isActiveWindow():
@@ -254,21 +374,31 @@ class Controller(QObject):
                 if key == "Tab":
                     w.editor.insertPlainText("\t")
                 else:
-                    QApplication.sendEvent(w.editor, event)
+                    self._virtual_input = True
+                    try:
+                        QApplication.sendEvent(w.editor, event)
+                    finally:
+                        self._virtual_input = False
             else:
+                if (text in (" ", ".", ",", "?", "!", ";", ":")
+                        and not (self.keyboard and self.keyboard.correcting)):
+                    self.learning.boundary(virtual=True)
                 w.editor.insertPlainText(text)
             return
-        field = self.backend.probe()
+        field = self.keys_target or self.backend.probe()
         if field:
             try:
                 if key:
                     self.backend.press(field, key)
                 else:
-                    self.backend.type_text(field, text)
+                    if not self.keyboard or not self.keyboard.external_key(self.backend, field, text):
+                        self.backend.type_text(field, text)
                     self.on_input(len(text))
                 return
             except (RuntimeError, OSError, ValueError):
                 pass
+        if self.keyboard:
+            self.keyboard.reject_input()
         w.hint.setText("Выберите доступное поле ввода или вернитесь в редактор Клавдии.")
 
     def hide_popup(self):
@@ -295,6 +425,16 @@ class Controller(QObject):
     def poll(self):
         self.ticks += 1
         w = self.window
+        if self.writer:
+            if self.backend.available and getattr(self.backend, "edit_down", lambda: False)():
+                self.edit_pressed = True
+            elif self.edit_pressed and not self.backend.modifiers_down():
+                self.edit_pressed = False
+                self.open_passage()
+            if self.writer.isVisible():
+                if self.ticks % 10 == 0 and not self.writer.check():
+                    self.writer.dismiss()
+                return
         if self.backend.available:
             down = self.backend.shortcut_down()
             if down:
@@ -336,7 +476,7 @@ class Controller(QObject):
                     self.keys_target = None
                 if not w.isActiveWindow() and not self.keys_target:
                     self.keys_target = self.backend.probe()
-                    if self.keys_target:
+                    if self.keys_target or self.keyboard.has_context:
                         self.keyboard.clear_candidates()
 
     def hotkey(self):
@@ -376,6 +516,8 @@ class Controller(QObject):
     def start(self, target=None):
         if self.session:
             return
+        if self.writer:
+            self.writer.dismiss()
         if self.review:
             self.review.dismiss()
         self.delay.stop()
@@ -409,7 +551,10 @@ class Controller(QObject):
         if self.models and isinstance(session, Session):
             self.models.prepare_speech()
             session.load_engine = self.models.speech
-        if (self.model_path and w.neural.isChecked() and w.fillers.isChecked()
+        if (self.models and self.style != "literal" and isinstance(session, Session)
+                and (not self.live or self.live.editable)):
+            session.personalize = self.personal.apply
+        if (self.model_path and self.style != "literal" and w.neural.isChecked() and w.fillers.isChecked()
                 and (not self.live or self.live.editable) and isinstance(session, Session)):
             session.polish = Polish(self.models.editor(self.model_path), session.editor_status.emit,
                                     repairs=w.repairs.isChecked())
@@ -475,6 +620,8 @@ class Controller(QObject):
             self.session.stop(cancel)
 
     def cancel(self):
+        if self.writer:
+            self.writer.dismiss()
         if self.review:
             self.review.dismiss()
         self.stop(True)
@@ -509,6 +656,22 @@ class Controller(QObject):
             message += " Копия диктовки доступна в Клавдии."
         self.notify(message)
 
+    def offer_style(self, source):
+        if self.live:
+            target, live = self.target, self.live
+            self.writer.present(source, self.popup.pos(), lambda: self.backend.same_target(target),
+                                live.update, self.style)
+        elif self.draft:
+            draft = self.draft
+            edit = draft.editor
+            revision = edit.document().revision()
+            def valid():
+                cursor = edit.textCursor()
+                return (self.window.isActiveWindow() and revision == edit.document().revision()
+                        and not cursor.hasSelection() and cursor.position() == draft.end)
+            anchor = edit.viewport().mapToGlobal(edit.cursorRect().bottomRight())
+            self.writer.present(source, anchor, valid, draft.update, self.style)
+
     def offer_repairs(self, source, changes):
         if self.live:
             target, live = self.target, self.live
@@ -534,10 +697,13 @@ class Controller(QObject):
 
     def finished(self):
         task = self.session
+        style_preview = bool(self.writer and self.style in ("summary", "business", "short") and
+                             not self.live_error and not task.cancelled and not task.error and task.text and
+                             (self.draft or self.live and self.live.editable))
         self.engine = None if self.models else task.engine
         if self.models and isinstance(task, Session):
             task.engine = None
-            if task.error or self.quitting or not self.window.keys.isChecked():
+            if task.error or self.quitting or not self.window.keys.isChecked() and not style_preview:
                 self.models.clear()
         self.session = None
         task.deleteLater()
@@ -553,16 +719,34 @@ class Controller(QObject):
         w.hint.setText(self.home_hint)
         text = task.text
         # On a recording error, text may still be a partial hypothesis.
-        if text and not task.cancelled and not task.error and w.fillers.isChecked():
+        if text and self.style != "literal" and not task.cancelled and not task.error and w.fillers.isChecked():
             text = getattr(task, "cleaned", None) or clean_dictation(text) or text
             if getattr(task, "polish", None) and task.polish.failed:
                 w.hint.setText("Qwen недоступен. Для оставшихся фраз применена обычная очистка.")
         review = getattr(getattr(task, "polish", None), "review", None)
+        removed = False
+        if (text and self.writer and self.style != "literal" and not task.cancelled and
+                not task.error and not self.live_error and (not self.live or self.live.editable)):
+            formatted = format_spoken(text, **{key: self.settings.value("voice_" + key, key == "terms", bool)
+                                             for key in ("commands", "terms", "lists", "paragraphs")})
+            if formatted != text:
+                text = formatted
+                review = None
+                removed = not text.strip()
         if task.cancelled or task.error or self.live_error:
             review = None
-        if self.live:
-            if self.finish_live(task, text) and review:
-                self.offer_repairs(*review)
+        if removed:
+            try:
+                (self.live or self.draft).cancel()
+                w.hint.setText("Предложение удалено.")
+            except (RuntimeError, ValueError, OSError):
+                self.notify("Поле изменилось. Удаление отменено.")
+        elif self.live:
+            if self.finish_live(task, text):
+                if style_preview:
+                    self.offer_style(text)
+                elif review:
+                    self.offer_repairs(*review)
         elif task.cancelled or not text:
             if self.draft:
                 self.draft.cancel()
@@ -581,10 +765,14 @@ class Controller(QObject):
                 w.hint.setText(task.error or "Не удалось подтвердить вставку. Текст оставлен здесь.")
         else:
             self.draft.update(text)
-            if review:
+            if style_preview:
+                self.offer_style(text)
+            elif review:
                 self.offer_repairs(*review)
             if task.error:
                 w.hint.setText(task.error)
+        if style_preview and not self.writer.lease and not w.keys.isChecked():
+            self.models.clear()
         was_live = self.live is not None
         self.target = self.draft = self.live = self.live_error = None
         self.stopping = False
@@ -602,6 +790,8 @@ class Controller(QObject):
             self.app.quit()
 
     def shutdown(self):
+        if self.writer:
+            self.writer.dismiss()
         if self.review:
             self.review.dismiss()
         if self.session:

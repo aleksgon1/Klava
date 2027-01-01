@@ -292,6 +292,35 @@ class Windows(Backend):
     def shortcut_down(self):
         return self._down_key(0x11) and self._down_key(0x12) and self._down_key(0x44)
 
+    def edit_down(self):
+        return self._down_key(0x11) and self._down_key(0x12) and self._down_key(0x45)
+
+    def selected_passage(self, target):
+        """Read only the selection explicitly requested by Ctrl+Alt+E."""
+        self._check(target)
+        first = _selection(self.live_pattern(target)).Clone()
+        text = first.GetText(32001)
+        if not text.strip() or _units(text) > 32000:
+            raise ValueError("Выделите текст длиной до 32 000 символов.")
+
+        def unchanged():
+            try:
+                self._check(target)
+                current = _selection(self.live_pattern(target))
+                return (current.CompareEndpoints(_START, first, _START) == 0 and
+                        current.CompareEndpoints(_END, first, _END) == 0 and
+                        current.GetText(_units(text) + 1) == text)
+            except Exception:
+                return False
+
+        def apply(value):
+            if not unchanged():
+                raise RuntimeError("Выделение изменилось.")
+            # Unicode input only. Never simulate Enter in a chat.
+            self.type_text(target, value.replace("\r\n", "\n").replace("\r", "\n"))
+
+        return text, unchanged, apply
+
     def modifiers_down(self):
         return any(self._down_key(vk) for vk in (0x10, 0x11, 0x12, 0x5B, 0x5C))
 

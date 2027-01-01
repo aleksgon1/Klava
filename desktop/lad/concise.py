@@ -2,7 +2,7 @@
 import re
 
 from .fillers import _CLI, _CODE, _META, clean_dictation
-from .repairs import find_repairs, render as apply_repairs
+from .repairs import continuing_restart, find_repairs, render as apply_repairs
 
 
 _END = re.compile(r"""[.!?…]+[»”"’')\]]*(?=\s|$)""")
@@ -39,6 +39,7 @@ _CONTINUATION = re.compile(r"\s*(?:нет|ой|(?:а\s+)?(?:точнее|вер�
 _REPAIR_PROMPT = (
     "<|im_start|>system\nОтветь ДА, только если человек вначале сказал одно, тут же поправился и во втором варианте оставлено уточнение. "
     "Например: «в семь, нет, в восемь» → «в восемь» — ДА. «денег нет, завтра будут» — НЕТ. "
+    "Точка перед «нет» или «ой» может обозначать паузу при оговорке. "
     "Ответь только ДА или НЕТ. /no_think"
     "<|im_end|>\n<|im_start|>user\nТекст: "
 )
@@ -53,7 +54,7 @@ def spans(text: str, final: bool, repairs=False) -> list[tuple[int, int]]:
         if len(_QUOTES.findall(text[scanned:end.end()])) % 2:
             quoted = not quoted
         scanned = end.end()
-        if repairs and _CONTINUATION.match(text, scanned):
+        if repairs and (_CONTINUATION.match(text, scanned) or continuing_restart(text, start, scanned)):
             continue
         if quoted or (end.group() == "." and _ABBR.search(text[max(start, scanned-16):scanned])):
             continue

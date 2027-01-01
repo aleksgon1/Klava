@@ -368,16 +368,93 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
     fun swipe(
         points: List<TracePoint>, map: Map<Char, Pair<Float, Float>>, context: String,
         ru: Boolean, personal: Map<String, Int>, profile: String
+    ) = rankStroke(points, map, context, ru, personal, profile, emptyMap())
+
+    private fun rankStroke(
+        points: List<TracePoint>, map: Map<Char, Pair<Float, Float>>, context: String,
+        ru: Boolean, personal: Map<String, Int>, profile: String, learned: Map<String, Int>
     ): List<String> {
         if (profile == "private" || profile == "code") return emptyList()
         val db = language(ru)
         val ctx = predictionContext(context, ru, personal, profile)
+        val boost = mutableMapOf<String, Float>()
+        for ((completion, count) in learned) {
+            val key = completion.substringBefore(' ')
+            boost[key] = maxOf(boost[key] ?: 0f, (1f + ln(1f + count)).coerceAtMost(5f))
+        }
         return PredictTrace(db).decode(points, map, personal) { word ->
-            (ctx?.relevance(word) ?: 0f) + profileWeight(word, profile)
+            (ctx?.relevance(word) ?: 0f) + profileWeight(word, profile) + (boost[word] ?: 0f)
         }.map { caseLike(it, "") }
     }
 
+    /** Rank each section with the already recognised prefix. Never publish a partial gesture. */
+    internal fun swipeWords(
+        sections: List<SwipePart>, context: String, ru: Boolean, personal: Map<String, Int>,
+        profile: String, learned: (String) -> Map<String, Int>
+    ): List<String> {
+        if (sections.isEmpty() || sections.size > 32 || profile in listOf("private", "code")) return emptyList()
+        val words = ArrayList<List<String>>()
+        var left = context
+        for ((points, map) in sections) {
+            val shortest = points.firstOrNull() ?: return emptyList()
+            val one = sections.size > 1 && points.all {
+                kotlin.math.hypot(it.x - shortest.x, it.y - shortest.y) < .45f
+            }
+            val candidates = if (one) {
+                val nearest = map.minByOrNull { (_, pos) ->
+                    kotlin.math.hypot(pos.first - shortest.x, pos.second - shortest.y)
+                }?.key ?: return emptyList()
+                if (nearest !in (if (ru) "аяивокусэбжз" else "ai")) return emptyList()
+                listOf(caseLike(nearest.toString(), ""))
+            } else rankStroke(points, map, left, ru, personal, profile, learned(left))
+            if (candidates.isEmpty()) return emptyList()
+            words += candidates
+            left = (left.trimEnd() + " " + candidates.first()).takeLast(320)
+        }
+        if (words.size == 1) return words.single()
+        val best = words.map { it.first() }
+        return buildList {
+            add(best.joinToString(" "))
+            for (rank in 1..2) for (i in words.indices.reversed()) {
+                val option = words[i].getOrNull(rank) ?: continue
+                add(best.toMutableList().apply { set(i, option) }.joinToString(" "))
+                if (size == 3) return@buildList
+            }
+        }
+    }
+
+    internal fun phrase(
+        context: String, ru: Boolean, personal: Map<String, Int>, profile: String,
+        learned: Map<String, Int>, first: String?
+    ): String? {
+        val left = context.trimEnd(' ', '\t')
+        if (profile in listOf("private", "code") || left.lastOrNull()?.isLetter() != true ||
+            Words.guarded(left)) return null
+        learned.filterKeys { ' ' in it }.maxByOrNull { it.value }?.let { return it.key }
+        val lower = left.lowercase()
+        val starters = if (ru) russianPhrases else englishPhrases
+        for ((prefix, tail) in starters)
+            if (lower == prefix || lower.endsWith(" $prefix")) return tail
+        val one = first ?: return null
+        if (left.endsWith(one, ignoreCase = true) || one.any { !it.isLetter() }) return null
+        val next = predictionContext("$left $one", ru, personal, profile) ?: return null
+        val two = next.best().firstOrNull() ?: return null
+        if (one.equals(two, true) || two.length < 2 || next.relevance(two) < 3f) return null
+        return one + " " + caseLike(two, "")
+    }
+
     companion object {
+        private val russianPhrases = mapOf(
+            "привет" to "как дела", "доброе утро" to "как дела",
+            "добрый день" to "подскажите пожалуйста", "спасибо" to "за помощь",
+            "я буду" to "через час", "можешь" to "мне помочь",
+            "дай знать" to "когда будешь", "я уже" to "в пути"
+        )
+        private val englishPhrases = mapOf(
+            "hi" to "how are you", "hello" to "how are you", "thank you" to "for your help",
+            "thanks" to "for your help", "let me" to "know when", "can you" to "help me",
+            "i am" to "on my way", "i will" to "be there"
+        )
         private val plain = Regex("(?:[а-яё]+(?:-[а-яё]+)?|[a-z]+(?:['-][a-z]+)?)")
         private val consonants = Regex("[^aeiouyаеёиоуыэюя]{7,}")
         private val repeated = Regex("(.)\\1{3,}")

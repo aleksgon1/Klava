@@ -181,6 +181,9 @@ class Window(QWidget):
         self.clear = button("trash", "Очистить текст")
         toolbar.addWidget(self.counter)
         toolbar.addStretch()
+        if sys.platform == "win32":
+            self.writing = button("check", "Редактировать выделение или текст Клавдии · Ctrl + Alt + E", " ИИ-редактор")
+            toolbar.addWidget(self.writing)
         toolbar.addWidget(self.copy)
         toolbar.addWidget(self.clear)
         body.addLayout(toolbar)
@@ -234,7 +237,18 @@ class Window(QWidget):
             repairs = row(spacing=22)
             self.repairs = self.option(repairs, "check", "Исправлять оговорки",
                                        "Включите сокращение с Qwen. После диктовки каждую замену можно отменить отдельно.")
-            repairs.addWidget(label("«В среду, ой, в пятницу» → «В пятницу»", "hint"), 1)
+            self.styles = QPushButton("Стиль и команды")
+            self.styles.setToolTip("Стиль диктовки, форматирование и голосовые команды")
+            self.dictionary = QPushButton("Словарь")
+            self.dictionary.setToolTip("Личный словарь и обучение")
+            for item in (self.styles, self.dictionary):
+                item.setCursor(Qt.PointingHandCursor)
+                item.setStyleSheet("QPushButton {background:#233147; color:#b7f4e4; padding:7px 9px;} "
+                                   "QPushButton:hover {background:#304861;}")
+            buttons = row(spacing=5)
+            buttons.addWidget(self.styles, 1)
+            buttons.addWidget(self.dictionary)
+            repairs.addLayout(buttons, 1)
             root.addLayout(repairs)
         self.hint = label("", "hint")
         self.hint.setWordWrap(True)
@@ -292,6 +306,8 @@ class Window(QWidget):
             self.model_button.setEnabled(not active)
             self.neural.setEnabled(not active and self.fillers.isChecked())
             self.repairs.setEnabled(not active)
+            for item in (self.styles, self.writing, self.dictionary):
+                item.setEnabled(not active)
         self.editor.setPlaceholderText("Слушаю…" if active else "Нажмите «Начать» и говорите…")
         self.meter.buffer.clear()
         self.meter.update()

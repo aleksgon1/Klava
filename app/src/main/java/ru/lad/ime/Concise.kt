@@ -37,6 +37,7 @@ internal object Concise {
     private val continuation = Regex("""\s*(?:нет|ой|(?:а\s+)?(?:точнее|вернее)|ошибся|ошиблась|поправка)\b""", RegexOption.IGNORE_CASE)
     private const val REPAIR_PROMPT = "<|im_start|>system\nОтветь ДА, только если человек вначале сказал одно, тут же поправился и во втором варианте оставлено уточнение. " +
         "Например: «в семь, нет, в восемь» → «в восемь» — ДА. «денег нет, завтра будут» — НЕТ. " +
+        "Точка перед «нет» или «ой» может обозначать паузу при оговорке. " +
         "Ответь только ДА или НЕТ. /no_think" +
         "<|im_end|>\n<|im_start|>user\nТекст: "
 
@@ -49,7 +50,7 @@ internal object Concise {
             val stop = end.range.last + 1
             if (quotes.findAll(text.substring(scanned, stop)).count() % 2 != 0) quoted = !quoted
             scanned = stop
-            if (repairs && continuation.matchesAt(text, stop)) continue
+            if (repairs && (continuation.matchesAt(text, stop) || Repairs.continuingRestart(text, start, stop))) continue
             if (quoted || end.value == "." &&
                 abbreviation.containsMatchIn(text.substring(maxOf(start, stop - 16), stop))) continue
             while (start < stop && text[start].isWhitespace()) start++

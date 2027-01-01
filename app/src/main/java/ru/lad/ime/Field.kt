@@ -123,11 +123,13 @@ class FieldIO(val ic:InputConnection,val session:Long,initialStart:Int=-1,initia
         ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP,k))
     }
     // Select only a verified range, then perform one replace. Never delete first.
+    internal fun ownsTail(at:Span,text:String):Boolean = at.start==at.end && text.length<=at.start &&
+        text.length<=32000 && if(text.length<=at.left.length)at.left.endsWith(text) else before(text.length)==text
     fun replace(at:Span,source:String,result:String):Boolean {
         if(at.session!=session || snapshot()!=at) return false
         val selected=at.selected.isNotEmpty()
         val start=if(selected) at.start else at.start-source.length
-        if(start<0 || (if(selected) source!=at.selected else !at.left.endsWith(source))) return false
+        if(start<0 || (if(selected) source!=at.selected else !ownsTail(at,source))) return false
         ic.beginBatchEdit()
         try {
             if(!selected && source.isNotEmpty()) {

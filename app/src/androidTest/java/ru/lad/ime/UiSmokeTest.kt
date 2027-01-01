@@ -256,7 +256,9 @@ class UiSmokeTest {
 
     private fun drawWord(view: KeysView, word: String) {
         val path = word.map { ch ->
-            val info = requireNotNull(key(view) { it.equals(ch.toString(), true) })
+            val info = requireNotNull(key(view) {
+                if (ch == ' ') it.startsWith("Пробел, ") else it.equals(ch.toString(), true)
+            })
             Rect().apply { info.getBoundsInParent(this); info.recycle() }
         }
         val start = SystemClock.uptimeMillis()
@@ -270,11 +272,110 @@ class UiSmokeTest {
         fun Rect.x() = exactCenterX() + width() * .08f
         fun Rect.y() = exactCenterY() - height() * .06f
         sample(MotionEvent.ACTION_DOWN, path.first().x(), path.first().y())
-        for ((a,b) in path.zipWithNext()) for (tick in 1..7) {
+        val steps = if (' ' in word) 8 else 7
+        for ((a,b) in path.zipWithNext()) for (tick in 1..steps) {
             val t = tick / 8f
             sample(MotionEvent.ACTION_MOVE, a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t)
         }
         sample(MotionEvent.ACTION_UP, path.last().x(), path.last().y())
+    }
+
+    @Test fun continuousSwipeAndPhraseGesture() = withKeyboard { _, field, _, view ->
+        val initial = await("language") { space(view) }
+        try {
+            if (!initial.endsWith("русский")) switchLanguage(view)
+            await("loaded predictor") { Store.predictor }
+            main { drawWord(view, "привет мир") }
+            val flow = await("one stroke for two words") { field.text.toString().takeIf { ' ' in it } }
+            assertEquals("привет мир", flow.lowercase())
+            main { field.text.clear() }
+            instrumentation.waitForIdleSync()
+            main { drawWord(view, "привет") }
+            val phrase = await("gray continuation") {
+                view.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+                    it.isShown && it.contentDescription?.toString() == "Вставить продолжение как дела"
+                }
+            }
+            main {
+                val start = SystemClock.uptimeMillis()
+                for ((i, action) in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE,
+                    MotionEvent.ACTION_UP).withIndex()) {
+                    val e = MotionEvent.obtain(start, start + 40L * i, action,
+                        phrase.width * (.10f + .40f * i), phrase.height * .5f, 0)
+                    try { assertTrue(phrase.dispatchTouchEvent(e)) } finally { e.recycle() }
+                }
+            }
+            assertEquals("привет как дела", main { field.text.toString().lowercase() })
+        } finally {
+            if (main { space(view) } != initial) switchLanguage(view)
+        }
+    }
+
+    @Test fun twoManualCorrectionsTeachTheSharedDictionary() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("ladRepairsProbe") == "true")
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        withKeyboard { activity, _, field, view ->
+            val first = "кирило"
+            val second = "кирилл"
+            val initial = await("language") { space(view) }
+            val settings = Store.string("learn", "false")
+            assumeTrue(Store.entries.none { it.word.equals(first, true) || it.word.equals(second, true) })
+            try {
+                main {
+                    Store.set("learn", true)
+                    field.imeOptions = EditorInfo.IME_ACTION_NONE
+                }
+                focus(activity, field)
+                if (!initial.endsWith("русский")) switchLanguage(view)
+                await("prediction ready") { Store.predictor }
+                val ime = view.context as LadIme
+                await("field allows personalization") {
+                    ime.currentInputEditorInfo?.takeIf { it.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0 }
+                }
+                fun type(word: String) {
+                    for ((index, letter) in word.withIndex()) {
+                        main { touch(view, requireNotNull(key(view) { it.equals(letter.toString(), true) })) }
+                        await("manual replacement character ${index+1}") {
+                            field.text.toString().takeIf { it.equals("Здесь "+word.take(index+1), true) }
+                        }
+                    }
+                    main { touch(view, requireNotNull(key(view) { it.startsWith("Пробел, ") })) }
+                    await("manual replacement separator") { true.takeIf { field.text.toString().endsWith(" ") } }
+                }
+                repeat(2) { i ->
+                    main {
+                        field.setText("Здесь $first")
+                        field.setSelection(6, field.length())
+                    }
+                    instrumentation.waitForIdleSync()
+                    await("editor confirmed selection") {
+                        ime.currentInputConnection?.getSelectedText(0)?.takeIf { it.toString() == first }
+                    }
+                    type(second)
+                    await("confirmed replacement ${i+1}") {
+                        Store.entries.firstOrNull { it.scope == "swap:normal:$first" && it.weight == i+1 }
+                    }
+                    assertEquals(if (i == 0) first else second, Store.personalize(first, "normal"))
+                }
+                main { field.setText("Здесь "); field.setSelection(field.length()) }
+                instrumentation.waitForIdleSync()
+                type(first)
+                await("automatic correction of a learned word") {
+                    field.text.toString().takeIf { it.equals("Здесь $second ", true) }
+                }
+                main { Store.set("learn", false) }
+                assertEquals(first, Store.personalize(first, "normal"))
+            } finally {
+                main {
+                    Store.set("learn", settings)
+                    Store.change {
+                        Store.entries.filter { it.word.equals(second, true) || it.word.equals(first, true) }
+                            .forEach { delete(it) }
+                    }
+                }
+                if (main { space(view) } != initial) switchLanguage(view)
+            }
+        }
     }
 
     @Test fun strokeReplacementsAndNextWordsAreSeparateAndRapidStrokesStayOrdered() = withKeyboard(
@@ -503,16 +604,61 @@ class UiSmokeTest {
         }
     }
 
+    @Test fun selectedTextGetsAPreviewBeforeTranslation() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("ladRepairsProbe") == "true")
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        assertTrue(Models.ready("qwen"))
+        withKeyboard { _, field, _, keys ->
+            val original = "До Завтра в пять, у главного входа. После"
+            fun press(name: String) {
+                val button = await(name, 35_000) {
+                    keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+                        it.isShown && it.isClickable && it.text.toString() == name
+                    }
+                }
+                main { assertTrue(button.performClick()) }
+            }
+            main {
+                field.setText(original)
+                field.setSelection(3, original.indexOf(" После"))
+            }
+            instrumentation.waitForIdleSync()
+            await("selection confirmed by editor") {
+                (keys.context as LadIme).currentInputConnection?.getSelectedText(0)?.takeIf {
+                    it.toString() == original.substring(3, original.indexOf(" После"))
+                }
+            }
+            main { assertTrue(keys.rootView.tree().first { it.isShown && it.contentDescription == "Диктовка" }.performClick()) }
+            press("Перевести")
+            await("preview", 35_000) {
+                keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+                    it.isShown && it.text.toString() == "Применить"
+                }
+            }
+            main { assertEquals(original, field.text.toString()) }
+            press("Применить")
+            await("translation in owned selection") {
+                field.text.toString().takeIf {
+                    it.startsWith("До ") && it.endsWith(" После") && it.contains("tomorrow", true)
+                }
+            }
+            press("Отменить")
+            await("original selection restored") { Unit.takeIf { field.text.toString() == original } }
+        }
+    }
+
     @Test fun spokenRepairsCanBeRevertedIndependently() = exerciseRepairs(panel = false)
+
+    @Test fun spokenCommandReplacesOnlyThisTake() = exerciseRepairs(panel = false, command = true)
 
     @Test fun spokenRepairInNotesPreservesSingleCommit() = exerciseRepairs(panel = true)
 
     /** Opt in on an emulator with Qwen installed. Uses only the generated WAV fixtures. */
-    private fun exerciseRepairs(panel: Boolean) {
+    private fun exerciseRepairs(panel: Boolean, command: Boolean = false) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("ladRepairsProbe") == "true")
         assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
         assertTrue(Models.ready("qwen"))
-        val file = if (panel) "repairs.wav" else "repairs2.wav"
+        val file = if (command) "commands.wav" else if (panel) "repairs.wav" else "repairs2.wav"
         val wave = instrumentation.context.assets.open(file).use { it.readBytes() }
         val pcm = ByteBuffer.wrap(wave).order(ByteOrder.LITTLE_ENDIAN)
         check(pcm.getShort(20).toInt() == 1 && pcm.getShort(22).toInt() == 1)
@@ -524,6 +670,7 @@ class UiSmokeTest {
             val settings = mapOf(
                 "streaming" to "true", "punctuation" to "auto", "removeFillers" to "true",
                 "neuralCleanup" to "true", "fixRepairs" to "true", "post" to "false",
+                "voiceStyle" to "normal", "voiceCommands" to command.toString(),
                 "voiceDelivery" to if (panel) "panel" else "inline"
             )
             val previous = settings.keys.associateWith { Store.string(it) }
@@ -554,6 +701,12 @@ class UiSmokeTest {
                     assertEquals(-1, BaseInputConnection.getComposingSpanStart(field.text))
                 }
                 press("Готово")
+                if (command) {
+                    await("command done", 25_000) { Unit.takeIf { button("Готово") == null } }
+                    expect("Встреча в среду.")
+                    main { checkScreenFlag(keys, false) }
+                    return@withKeyboard
+                }
                 await("review after Qwen", 18_000) { button("Вернуть во вторник") }
                 main { checkScreenFlag(keys, false) }
                 val corrected = if (panel) "Встретимся в среду." else "Встретимся в среду, в 16:00."

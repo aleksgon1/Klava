@@ -72,12 +72,16 @@ class Reviser {
         running=false
         main.removeCallbacksAndMessages(null)
     }
-    fun request(a:String,kind:String,send:(String?,String)->Unit) {
+    fun request(a:String,kind:String,instruction:String="",send:(String?,String)->Unit) {
         cancel()
-        if(a.isBlank() || a.length>1000){ send(null,"Выделите от 1 до 1 000 символов");return }
+        val writing=kind in Writing.actions && kind!="fix"
+        val limit=if(kind=="summary")32000 else if(writing)5000 else 1000
+        if(a.isBlank() || a.length>limit){ send(null,"Выделите от 1 до $limit символов");return }
+        if(writing && !Models.ready("qwen")){send(null,"Добавьте Qwen в разделе «Модели»");return}
         val id=epoch
         running=true
-        main.postDelayed({if(id==epoch){cancel();send(null,"Прошло 15 секунд. Сократите фразу или повторите.")}},15000)
+        main.postDelayed({if(id==epoch){cancel();send(null,"Время вышло. Сократите фразу или повторите.")}},
+            if(writing)120_000L else 15_000L)
         val warm=editor
         fun generate(prompt:String)=warm?.generate(prompt,680) ?: Engines.generate(prompt)
         (warm?.worker ?: Engines.worker).execute {
@@ -96,7 +100,12 @@ class Reviser {
                         val answer=if(Models.ready("qwen"))generate(plan.prompt()) else ""
                         if(p==null)a else plan.apply(answer,p.emojis(""),p::emojiHint)
                     }
-                    else -> Revision.caseOnly(a,kind,names)
+                    else -> if(writing) {
+                        if(kind=="summary" && a.length>1250)note="Итоги по ключевым предложениям"
+                        Writing.rewrite(a,kind,instruction) { prompt,limit ->
+                            if(epoch!=id) "" else warm?.generate(prompt,limit) ?: Engines.generate(prompt)
+                        }.also { if(it==null)note="Qwen не вернула полную правку. Попробуйте более короткий текст." }
+                    } else Revision.caseOnly(a,kind,names)
                 }
             }.getOrNull()
             main.post {

@@ -28,6 +28,13 @@ $fixtures = @(
 if ($Repairs) {
     $fixtures += @(
         @{
+            File = 'commands.wav'
+            Voice = 'Microsoft Irina Desktop'
+            Text = 'Встреча во вторник. Замени вторник на среду.'
+            Rate = 0
+            Sha256 = '67527812cf35bcf6d398f11fc6cfc4344bca4c8603e4d1e708ee913894bc59d4'
+        },
+        @{
             File = 'repairs.wav'
             Voice = 'Microsoft Irina Desktop'
             Text = 'Встретимся во вторник, ой в среду.'

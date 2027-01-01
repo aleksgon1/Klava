@@ -67,6 +67,59 @@ class PredictTest {
         }
     }
 
+    @Test fun flowAcrossSpaceUsesBothPhysicalLayoutsAndKeepsTheWholePhrase() {
+        for ((ru, values) in listOf(true to listOf("привет", "мир"), false to listOf("hello", "world"))) {
+            for (layout in listOf("normal", "split")) {
+                val config = KeysConfig(ru = ru, mode = layout)
+                val zones = KeysLayout.zones(config, KeysLayout.rows(config, 0), 780f, 250f, 1f)
+                val shape = KeysSwipeGeometry(zones)
+                var time = 0L
+                fun pt(zone: Zone) = TracePoint(zone.x / shape.unit, zone.y / shape.unit, (++time)*60)
+                val path = values.joinToString(" ").map { ch ->
+                    if (ch == ' ') pt(zones.last { it.key.value == ":space" })
+                    else pt(zones.first { it.key.value == ch.toString() })
+                }
+                val parts = KeysFlow.split(path, zones, shape.unit).map { SwipePart(it, shape.centers(it)) }
+                assertEquals(2, parts.size)
+                val contexts = mutableListOf<String>()
+                val results = predictor.swipeWords(parts, "", ru, empty, "normal") {
+                    contexts.add(it.trim()); emptyMap()
+                }
+                assertEquals(listOf("", values.first()), contexts)
+                assertTrue("$layout $results", values.joinToString(" ") in results)
+                assertTrue(predictor.swipeWords(parts, "", ru, empty, "private") { fail(); emptyMap() }.isEmpty())
+                assertEquals(1, KeysFlow.split(path.take(values.first().length), zones, shape.unit).size)
+            }
+        }
+    }
+
+    @Test fun grayContinuationUsesThePersonalPhraseFirst() {
+        assertEquals("как дела", predictor.phrase("Привет ", true, empty, "chat", empty, "как"))
+        assertEquals("как работа", predictor.phrase("Привет ", true, empty, "chat", mapOf("как работа" to 2), "как"))
+        assertEquals("for your help", predictor.phrase("Thank you ", false, empty, "normal", empty, "for"))
+        assertNull(predictor.phrase("привет ", true, empty, "private", empty, "как"))
+        assertNull(predictor.phrase("name@example.org ", false, empty, "normal", empty, "was"))
+    }
+
+    @Test fun interpolatedStrokeCanApproachSpaceAlongTheLastLetter() {
+        val config = KeysConfig()
+        val zones = KeysLayout.zones(config, KeysLayout.rows(config, 0), 1080f, 688f, 2.75f)
+        val shape = KeysSwipeGeometry(zones)
+        val path = "привет мир".map { ch ->
+            val z = zones.first { it.key.value == (if(ch==' ') ":space" else ch.toString()) }
+            (z.x+.08f*z.width)/shape.unit to (z.y-.06f*z.height)/shape.unit
+        }
+        val points = mutableListOf(TracePoint(path[0].first,path[0].second,0))
+        for ((a,b) in path.zipWithNext()) for (step in 1..8) {
+            points.add(TracePoint(a.first + (b.first-a.first)*step/8f,
+                a.second + (b.second-a.second)*step/8f, points.size*9L))
+        }
+        val parts = KeysFlow.split(points, zones, shape.unit).map { SwipePart(it, shape.centers(it)) }
+        val options = predictor.swipeWords(parts,"",true,empty,"normal"){ emptyMap() }
+        assertEquals("cuts=${parts.map { it.path.first() to it.path.last() }} options=$options",
+            "привет мир", options.first())
+    }
+
     @Test fun invalidOrMissingSupplementDoesNotPreventCoreInput() {
         for (code in listOf("ru", "en")) {
             val open = { _: String -> throw java.io.FileNotFoundException() }

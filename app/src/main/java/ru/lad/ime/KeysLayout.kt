@@ -25,7 +25,9 @@ data class KeysConfig(
     val langDp: Int = 32,
     val enter: String = "↵",
     val signed: Boolean = false,
-    val decimal: Boolean = false
+    val decimal: Boolean = false,
+    val flow: Boolean = false,
+    val adapt: Boolean = false
 ) {
     internal val pad get() = kind == "number" || kind == "phone"
     internal val upper get() = shift || caps

@@ -107,14 +107,17 @@ private fun Home.editEntry(old: Entry?, refresh: () -> Unit) {
 
 internal fun Home.dictionary() {
     toggle("learn", "Запоминать подтверждённые слова", false)
-    hint("Обучение можно отключить для отдельных приложений. Слова, добавленные вручную, доступны независимо от обучения.")
+    hint("После двух одинаковых исправлений похожего слова Клавдия применит замену при вводе и диктовке. Подтверждайте правку пробелом или знаком препинания. Слова и замены остаются на устройстве.")
+    toggle("learnPhrases", "Запоминать сочетания слов", false)
+    hint("При включённом обучении сохраняет по два или три введённых слова для подсказок и свайпа. Обучение можно отключить для отдельных приложений. Ручные записи доступны независимо от обучения.")
     val search = input("Поиск в словаре")
     val results = column()
     var limit = 24
     fun refresh() {
         results.removeAllViews()
         val find = search.text.toString().trim()
-        val list = Store.entries.filter { it.word.contains(find, ignoreCase = true) }
+        val list = Store.entries.filter { it.word.contains(find, ignoreCase = true) ||
+            it.scope.startsWith("swap:") && it.scope.substringAfterLast(':').contains(find, ignoreCase = true) }
         if (list.isEmpty()) {
             results.addView(label(if (find.isEmpty()) "Пока нет записей." else "Такого слова нет.", 15, muted), params(14))
             return
@@ -122,14 +125,29 @@ internal fun Home.dictionary() {
         results.addView(label("Записей — ${list.size}", 14, muted), params(10))
         for (e in list.take(limit)) {
             val tag = if (e.ru) "RU" else "EN"
-            val origin = if (e.scope == "manual") profileName(e.scope)
-                else "Изучено · ${profileName(e.scope)} · вес ${e.weight}"
+            val pair = e.scope.startsWith("swap:")
+            val phrase = e.scope.startsWith("phrase:")
+            val title = if (pair) e.scope.substringAfterLast(':') + " → " + e.word else e.word
+            val origin = when {
+                e.scope == "manual" -> profileName(e.scope)
+                pair || phrase -> {
+                    val state = if (e.weight < 2) "1 из 2 подтверждений" else "подтверждено · ${e.weight}"
+                    profileName(e.scope.substringAfter(':').substringBefore(':')) + " · " + state
+                }
+                else -> "Изучено · ${profileName(e.scope)} · вес ${e.weight}"
+            }
             val item = column(14).apply {
                 background = ripple(surface)
-                addView(label(e.word, 18, ink, true))
+                addView(label(title, 18, ink, true))
                 addView(label("$tag  ·  $origin", 14, muted), params(3))
                 isFocusable = true
                 setOnClickListener {
+                    if (pair || phrase) {
+                        confirm("Удалить «$title»?", "Клавдия перестанет учитывать эту запись.") {
+                            Store.change({ if (!isDestroyed) refresh() }) { delete(e) }
+                        }
+                        return@setOnClickListener
+                    }
                     val labels = arrayOf("Изменить", "Добавить в словарь Android", "Удалить из словаря Клавдии")
                     dialog().setTitle(e.word).setItems(labels) { _, which ->
                         when (which) {

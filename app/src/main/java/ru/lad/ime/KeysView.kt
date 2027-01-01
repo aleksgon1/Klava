@@ -22,6 +22,8 @@ class KeysView(
 ) : View(context) {
     constructor(context: Context):this(context, {}, { _, _ -> })
     var prefer: (String, String) -> Boolean = { _, _ -> false }
+    internal var onFlow: ((List<SwipePart>) -> Unit)? = null
+    private val bias = TapBias()
     private val dp = resources.displayMetrics.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val painter = KeysPainter(context)
@@ -54,6 +56,7 @@ class KeysView(
     }
 
     fun configure(config: KeysConfig) {
+        if (config.adapt && !config.secure) bias.load(Store.string("tapCounts"))
         val old = this.config
         if (old == config) return
         val caseOnly = old.copy(shift = config.shift, caps = config.caps) == config
@@ -212,9 +215,25 @@ class KeysView(
                 Phase.TAP -> {
                     if (index !in zones.indices) return
                     val adjust = config.dynamic && !config.secure && config.kind == "text"
-                    activate(KeysLayout.tap(zones, index, motion.downX, adjust, prefer))
+                    val value = KeysLayout.tap(zones, index, motion.downX, adjust, prefer)
+                    val improved = if (adjust && config.adapt) {
+                        val layout = config.mode + if (width / dp > 600f) "W" else "N"
+                        bias.tap(zones, index, motion.downX, layout, android.os.SystemClock.uptimeMillis(),
+                            value) { Store.set("tapCounts", it) }
+                    } else value
+                    activate(improved)
                 }
-                Phase.SWIPE -> if (stroke != null && !config.secure) onSwipe(stroke, swipeGeometry.centers(stroke))
+                Phase.SWIPE -> if (stroke != null && !config.secure) {
+                    val emitFlow = onFlow
+                    val parts = if (emitFlow != null && config.flow) KeysFlow.split(stroke, zones, unit)
+                        else listOf(stroke)
+                    if (emitFlow != null && parts.size > 1) {
+                        emitFlow(parts.map { SwipePart(it, swipeGeometry.centers(it)) })
+                    } else {
+                        val path = parts.single()
+                        onSwipe(path, swipeGeometry.centers(path))
+                    }
+                }
                 Phase.POPUP -> popup.getOrNull(choice)?.let { activate(it.key.value) }
                 else -> motion.finish()?.let { activate(it) }
             }
@@ -222,6 +241,7 @@ class KeysView(
     }
 
     fun cancelGesture() {
+        bias.reset()
         val pending = fingers.values.toList()
         fingers.clear()
         for (finger in pending) {

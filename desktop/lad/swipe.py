@@ -10,6 +10,7 @@ import struct
 import numpy as np
 
 from .forms import FormIndex
+from .language import Language
 
 
 _N, _BAND, _LIMIT = 32, 5, 48
@@ -90,11 +91,16 @@ class SwipeNet:
 
 
 class Swipe:
-    """Index one language. No recording of previous words or user gestures."""
+    """Index one language. Context and personal spelling are per-gesture inputs."""
 
     def __init__(self, directory: Path, language: str):
         self.net = SwipeNet(directory / "swipe.bin")
         self.alphabet = _ALPHABETS[language]
+        try:
+            self.model = Language(directory / (language + ".bin"))
+        except (OSError, ValueError):
+            # Older dictionaries include only geometry and word frequencies.
+            self.model = None
         index = directory / (language + ".klx")
         self.forms = FormIndex(index, language) if index.is_file() else None
         allowed = set(self.alphabet)
@@ -137,7 +143,7 @@ class Swipe:
         return words, prior, codes
 
     def decode(self, points: list[tuple[float, float]],
-               centers: dict[str, tuple[float, float]]) -> list[str]:
+               centers: dict[str, tuple[float, float]], *, context="", personal=None) -> list[str]:
         """Rank up to three distinct words for a complete gesture."""
         if not 2 <= len(points) <= 8192:
             return []
@@ -158,8 +164,14 @@ class Swipe:
         a, b = start[self.codes[:, 0]], end[self.codes[:, -1]]
         base = np.flatnonzero((a < 2.56) & (b < 2.56) & (a + b <= 4))
         codes, prior = self.codes[base], self.prior[base]
+        personal = personal or {}
+        local = [w for w in personal if 2 <= len(w) <= 24
+                 and set(w) <= set(self.alphabet + "-'")
+                 and len(w.replace("-", "").replace("'", "")) >= 2]
         added = []
         extra = self.forms.candidates(trace, length, centers) if self.forms is not None else []
+        # Keep personal entries outside the shared model. Fold punctuation for geometry only.
+        extra.extend((w, 1000) for w in local)
         if extra:
             words, weights = zip(*extra)
             added, bonus, paths = self._paths(list(words), weights, folded=True)
@@ -193,10 +205,19 @@ class Swipe:
         paths = _sample(xy, dist, _T)
         features = _features(trace, length, paths, dist[:, -1], counts)
         scores = self.net.score(features) + prior[ids]
+        words = [self.words[base[i]] if i < len(base) else added[i-len(base)] for i in ids]
+        suggest = self.model.relevance(context) if self.model and context else None
+        for i, word in enumerate(words):
+            # Context can resolve close alternatives, never admit a distant swipe.
+            if suggest:
+                scores[i] += .52 * suggest(word)
+            if word in personal:
+                scores[i] += personal[word][1]
         result = []
         for i in np.argsort(-scores):
-            index = ids[i]
-            word = self.words[base[index]] if index < len(base) else added[index - len(base)]
+            word = words[i]
+            if word in personal:
+                word = personal[word][0]
             if features[i, 15] <= 1.55 and word not in result:
                 result.append(word)
                 if len(result) == 3:

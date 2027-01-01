@@ -37,10 +37,41 @@ _DATE = (r"(?P<day>0?[1-9]|[12][0-9]|3[01])(?:\.(?P<mo>0[1-9]|1[0-2])"
          r"(?:\.(?P<year>(?:19|20)[0-9]{2}))?|[ \t]+(?P<month>" + "|".join(_MONTHS) + r"))")
 _UNIT = (r"(?P<n>[1-9][0-9]{0,5})[ \t]+(?P<unit>тысяч(?:и|а)?(?:[ \t]+рублей)?|"
          r"рублей|рубля|рубль|евро|долларов|кг|граммов|метров|км|литров|минут|дней|штук)")
+_COLOR = (r"(?:красн|син|зел[её]н|бел|ч[её]рн|голуб|ж[её]лт|оранжев|розов|сер|фиолетов|"
+          r"коричнев|бежев|бирюзов|бордов|золот|серебрист)(?P<ending>ый|ий|ой|ая|яя|ое|ее|ые|ие|"
+          r"ую|юю|ого|его|ому|ему|ым|им|ых|их|ом|ем|ыми|ими|ей)")
+_SOFT = dict(zip("ий яя ее ие юю его ему им их ем ими ей".split(),
+                 "ый ая ое ые ую ого ому ым ых ом ыми ой".split()))
+_NAME = r"[а-яё]{3,25}"
+_RECIPIENT = re.compile(
+    r"\b(?:отправь|отправить|отправлю|отправим|перешли|передай|скинь|пришли|покажи|"
+    r"позвони|позвоню|позвонить|скажи|ответь|сообщи|подари|пригласи|зови|позови|"
+    r"встреть|вызови|предупреди|для|с|к)[ \t]+$", re.I)
+_FAMILIAR = set(("саше маше лене кате диме коле оле ане ване пете мише наташе свете юле никите "
+                 "андрею алексею александру сергею дмитрию максиму ивану петру елене анне марии "
+                 "ирине ольге маме папе брату сестре другу подруге").split())
+_RESTART = (
+    r"(?:(?:хотя|ой|стоп)[, \t]+)?(?:нет[, \t]+)?(?:давай(?:те)? по[- ]другому|"
+    r"переформулирую|скажу иначе|лучше так|начну заново|давай(?:те)? сначала)")
+_LEAD = (r"(?:я )?(?:хотел[аи]?|хочу|собирался|собиралась|хотелось бы) "
+         r"(?:(?:тебе|вам|у тебя|у вас) )?(?:сказать|спросить|уточнить|предложить|написать)"
+         r"(?: (?:тебе|вам|у тебя|у вас))?(?:,? (?:что|как|когда|почему|может))?")
+_REFRAME = re.compile(_LEAD + r"[,.…–— \t]+" + _RESTART +
+                      r"[,.:…–— \t]+([а-яё][^.!?…\n\r]{3,180}[.?!…]*)", re.I)
+_AGAIN = re.compile(r"[ \t]*" + _RESTART + r"\b", re.I)
+_AFTER_AGAIN = re.compile(_LEAD + r"[,.…–— \t]+" + _RESTART + r"[. …]+$", re.I)
+
+
+def continuing_restart(text, start, stop):
+    """ASR can put a stop before or after a mid-sentence restart."""
+    return (_AGAIN.match(text, stop) or
+            (stop - start < 160 and _AFTER_AGAIN.fullmatch(text[start:stop].lstrip())))
+
+
 _PATTERNS = [
     ("day", _PREP + _DAYS), ("relative", _REL),
     ("date", "(?:" + _PREP + ")?" + _DATE),
-    ("time", _PREP + _CLOCK), ("amount", _UNIT)
+    ("time", _PREP + _CLOCK), ("amount", _UNIT), ("color", _COLOR), ("recipient", _NAME)
 ]
 _RULES = [(kind, re.compile(r"(?<![\w.:,+-])" + rule + r"\Z", re.I),
            re.compile(rule + r"(?![\w:-]|[.,][0-9])", re.I))
@@ -74,6 +105,19 @@ def _hour(match, period):
 
 def _pair(kind, old, new, context, tail):
     left, right = old[0], new[0]
+    if kind == "recipient":
+        if not _RECIPIENT.search(context) or left.lower() == right.lower():
+            return None
+        names = all(w.istitle() or w.lower() in _FAMILIAR for w in (left, right))
+        return (left, right) if names else None
+    if kind == "color":
+        def form(m):
+            ending = m["ending"].lower()
+            if ending == "ой" and m[0].lower().startswith(("голуб", "золот")):
+                return "ый"
+            return _SOFT.get(ending, ending)
+        if form(old) != form(new):
+            return None
     if kind in ("day", "time", "date"):
         a, b = [(m["prep"] or "").lower().replace("во", "в") for m in (old, new)]
         if a != b:
@@ -109,9 +153,16 @@ def _pair(kind, old, new, context, tail):
 
 def find_repairs(text: str) -> list[Repair]:
     """Match a pair of comparable values, never delete arbitrary words before «нет»."""
-    if not _MARK.search(text) or _GUARD.search(text) or _META.search(text.lower()):
+    if _GUARD.search(text) or _META.search(text.lower()):
         return []
     if _CLI.search(text) or _CODE.search(text):
+        return []
+    # Only an abandoned introductory clause is expendable; keep the entire
+    # explicit replacement and allow the user to restore the original verbatim.
+    restart = _REFRAME.fullmatch(text)
+    if restart and len(restart[1].split()) >= 2:
+        return [Repair(0, len(text), text, restart[1][0].upper() + restart[1][1:])]
+    if not _MARK.search(text):
         return []
     result = []
     # Bound both searches per marker, including on long unpunctuated dictation.

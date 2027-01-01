@@ -44,14 +44,42 @@ internal object Repairs {
     private const val UNIT = """(?<n>[1-9][0-9]{0,5})[ \t]+(?<unit>тысяч(?:и|а)?(?:[ \t]+рублей)?|""" +
         """рублей|рубля|рубль|евро|долларов|кг|граммов|метров|км|литров|минут|дней|штук)"""
 
-    private enum class Kind { DAY, RELATIVE, DATE, TIME, AMOUNT }
+    private const val COLOR = """(?:красн|син|зел[её]н|бел|ч[её]рн|голуб|ж[её]лт|оранжев|розов|сер|фиолетов|""" +
+        """коричнев|бежев|бирюзов|бордов|золот|серебрист)(?<ending>ый|ий|ой|ая|яя|ое|ее|ые|ие|""" +
+        """ую|юю|ого|его|ому|ему|ым|им|ых|их|ом|ем|ыми|ими|ей)"""
+    private val soft = "ий яя ее ие юю его ему им их ем ими ей".split(' ')
+        .zip("ый ая ое ые ую ого ому ым ых ом ыми ой".split(' ')).toMap()
+    private val recipient = pattern(
+        """\b(?:отправь|отправить|отправлю|отправим|перешли|передай|скинь|пришли|покажи|""" +
+            """позвони|позвоню|позвонить|скажи|ответь|сообщи|подари|пригласи|зови|позови|""" +
+            """встреть|вызови|предупреди|для|с|к)[ \t]+$"""
+    )
+    private val familiar = ("саше маше лене кате диме коле оле ане ване пете мише наташе свете юле никите " +
+        "андрею алексею александру сергею дмитрию максиму ивану петру елене анне марии " +
+        "ирине ольге маме папе брату сестре другу подруге").split(' ').toSet()
+    private const val RESTART = """(?:(?:хотя|ой|стоп)[, \t]+)?(?:нет[, \t]+)?(?:давай(?:те)? по[- ]другому|""" +
+        """переформулирую|скажу иначе|лучше так|начну заново|давай(?:те)? сначала)"""
+    private const val LEAD = """(?:я )?(?:хотел[аи]?|хочу|собирался|собиралась|хотелось бы) """ +
+        """(?:(?:тебе|вам|у тебя|у вас) )?(?:сказать|спросить|уточнить|предложить|написать)""" +
+        """(?: (?:тебе|вам|у тебя|у вас))?(?:,? (?:что|как|когда|почему|может))?"""
+    private val reframe = pattern(LEAD + """[,.…–— \t]+""" + RESTART + """[,.:…–— \t]+([а-яё][^.!?…\n\r]{3,180}[.?!…]*)""")
+    private val again = pattern("""[ \t]*""" + RESTART + """\b""")
+    private val afterAgain = pattern(LEAD + """[,.…–— \t]+""" + RESTART + """[. …]+$""")
+
+    /** ASR can put a stop before or after a mid-sentence restart. */
+    fun continuingRestart(text: String, start: Int, stop: Int): Boolean =
+        again.matchesAt(text, stop) ||
+            stop - start < 160 && afterAgain.matches(text.substring(start, stop).trimStart())
+
+    private enum class Kind { DAY, RELATIVE, DATE, TIME, AMOUNT, COLOR, RECIPIENT }
     private class Rule(val kind: Kind, expression: String) {
         val left = pattern("""(?<![\p{L}\p{N}_.:,+-])$expression\z""")
         val right = pattern("""^$expression(?![\p{L}\p{N}_:-]|[.,][0-9])""")
     }
     private val rules = listOf(
         Rule(Kind.DAY, PREP + DAYS), Rule(Kind.RELATIVE, RELATIVE),
-        Rule(Kind.DATE, "(?:$PREP)?" + date), Rule(Kind.TIME, PREP + clock), Rule(Kind.AMOUNT, UNIT)
+        Rule(Kind.DATE, "(?:$PREP)?" + date), Rule(Kind.TIME, PREP + clock), Rule(Kind.AMOUNT, UNIT),
+        Rule(Kind.COLOR, COLOR), Rule(Kind.RECIPIENT, "[а-яё]{3,25}")
     )
 
     private val schedule = pattern(
@@ -91,6 +119,22 @@ internal object Repairs {
             if (prep(old) != prep(new)) return null
         }
         when (kind) {
+            Kind.RECIPIENT -> {
+                if (!recipient.containsMatchIn(context) || left.equals(right, ignoreCase = true)) return null
+                val names = listOf(left, right).all { name ->
+                    name.first().isUpperCase() && name.drop(1).all { it.isLowerCase() } || name.lowercase() in familiar
+                }
+                return if (names) left to right else null
+            }
+            Kind.COLOR -> {
+                fun form(m: MatchResult): String {
+                    val ending = m["ending"].lowercase()
+                    val color = m.value.lowercase()
+                    if (ending == "ой" && (color.startsWith("голуб") || color.startsWith("золот"))) return "ый"
+                    return soft[ending] ?: ending
+                }
+                if (form(old) != form(new)) return null
+            }
             Kind.DATE -> {
                 if (!validDate(old) || !validDate(new) || old["mo"].isEmpty() != new["mo"].isEmpty() ||
                     old["year"].isEmpty() != new["year"].isEmpty()) return null
@@ -118,8 +162,12 @@ internal object Repairs {
     }
 
     fun find(text: String): List<Repair> {
-        if (!marker.containsMatchIn(text) || guard.containsMatchIn(text) ||
-            meta.containsMatchIn(text) || Technical.looksLikeCode(text)) return emptyList()
+        if (guard.containsMatchIn(text) || meta.containsMatchIn(text) || Technical.looksLikeCode(text)) return emptyList()
+        // Only abandon an unfinished introduction, keeping a verbatim undo option.
+        val restart = reframe.matchEntire(text)?.groupValues?.get(1)
+        if (restart != null && restart.any(Char::isWhitespace))
+            return listOf(Repair(0, text.length, text, restart.replaceFirstChar(Char::uppercaseChar)))
+        if (!marker.containsMatchIn(text)) return emptyList()
         val result = mutableListOf<Repair>()
         for (cue in marker.findAll(text)) {
             // Limit each search to the immediate neighbourhood, even on a long recording.

@@ -63,10 +63,11 @@ class VoiceDraft(private val field: FieldIO, val deferred: Boolean = false) {
     }
 
     /** Consumed once, even if an editor gives an ambiguous acknowledgement. */
-    fun finishPanel(): String? {
+    fun finishPanel(format:(String)->String = {it}): String? {
         if (!deferred || buffer.isEmpty() || editing || !current()) return null
-        val value = buffer.toString()
+        val value = format(buffer.toString())
         buffer.clear()
+        if (value.isEmpty()) return ""
         editing = true
         return try {
             if (hasSelection()) null else value.takeIf {
