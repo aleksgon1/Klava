@@ -10,6 +10,10 @@ import java.util.Locale
 data class Field(val kind:String="text",val locked:Boolean=false,val suggestions:Boolean=true,
     val learn:Boolean=true,val multi:Boolean=false,val signed:Boolean=false,val decimal:Boolean=false,
     val action:Int=EditorInfo.IME_ACTION_UNSPECIFIED,val enter:String="↵",val flags:Int=0) {
+    // A browser's combined address/search bar may request URI or NO_SUGGESTIONS.
+    // Neither requires disabling a gesture explicitly made by the user.
+    internal val swipeable get() = !locked && (kind == "text" || kind == "url")
+    internal val spaceBetweenWords get() = kind == "text" || action == EditorInfo.IME_ACTION_SEARCH
     companion object {
         fun read(info:EditorInfo):Field {
             val t=info.inputType
@@ -50,15 +54,69 @@ data class Field(val kind:String="text",val locked:Boolean=false,val suggestions
 data class Span(val session:Long,val start:Int,val end:Int,val left:String,val selected:String,val right:String) {
     fun segment():String = selected.ifEmpty{left}
 }
-class FieldIO(val ic:InputConnection,val session:Long) {
-    fun snapshot():Span?=runCatching {
-        val t=ic.getSurroundingText(1030,128,0) ?: return null
-        val s=minOf(t.selectionStart,t.selectionEnd)
-        val e=maxOf(t.selectionStart,t.selectionEnd)
-        if(t.offset<0 || s<0 || e>t.text.length || e-s>4096) return null
-        Span(session,t.offset+s,t.offset+e,t.text.subSequence(0,s).toString(),
-            t.text.subSequence(s,e).toString(),t.text.subSequence(e,t.text.length).toString())
+
+/** An insertion point can be checked even when the editor hides absolute offsets.
+ * Only a full Span is suitable for a subsequent selection or replacement. */
+internal data class InputAnchor(
+    val session: Long, val start: Int?, val left: String, val selected: String, val right: String,
+    val selectionRevision: Long
+) {
+    fun span(): Span? = start?.let { Span(session, it, it + selected.length, left, selected, right) }
+
+    fun matches(other: InputAnchor?): Boolean {
+        if (other == null || session != other.session || selected != other.selected) return false
+        if (start == null || other.start == null) {
+            // Without a reliable offset even a move across identical text matters.
+            return selectionRevision == other.selectionRevision && left == other.left && right == other.right
+        }
+        if (start != other.start) return false
+        // Some editors vary their readback window. Compare the shared region.
+        return (left.endsWith(other.left) || other.left.endsWith(left)) &&
+            (right.startsWith(other.right) || other.right.startsWith(right))
+    }
+}
+class FieldIO(val ic:InputConnection,val session:Long,initialStart:Int=-1,initialEnd:Int=-1) {
+    private var revision = 0L
+    private var reportedStart = minOf(initialStart, initialEnd)
+    private var expectedCursor = -1
+    private var reportedSelection = initialStart >= 0 && initialEnd >= 0 && initialStart != initialEnd
+    internal fun selectionChanged(start:Int=-1,end:Int=-1) {
+        // A delayed callback acknowledging the previous swipe is not a user
+        // move. It may arrive while the next gesture is already being ranked.
+        if (expectedCursor < 0 || start != expectedCursor || end != expectedCursor) revision++
+        expectedCursor = -1
+        reportedStart = minOf(start, end)
+        reportedSelection = start >= 0 && end >= 0 && start != end
+    }
+
+    private fun readAnchor(fallback: Boolean): InputAnchor? = runCatching {
+        val t = runCatching { ic.getSurroundingText(1030,128,0) }.getOrNull()
+        if (t == null) {
+            if (!fallback) return null
+            val selection = runCatching { ic.getSelectedText(0) }.getOrNull() ?: ""
+            if (selection.length > 4096 || (reportedSelection && selection.isEmpty())) return null
+            val right = runCatching { ic.getTextAfterCursor(128,0) }.getOrNull()?.toString().orEmpty()
+            return InputAnchor(session, null, before(), selection.toString(), right, revision)
+        }
+        val s = minOf(t.selectionStart,t.selectionEnd)
+        val e = maxOf(t.selectionStart,t.selectionEnd)
+        if (s < 0 || e > t.text.length || e - s > 4096) return null
+        val start = if (t.offset >= 0 && t.offset <= Int.MAX_VALUE - e) t.offset + s else null
+        InputAnchor(session, start, t.text.subSequence(0,s).toString(),
+            t.text.subSequence(s,e).toString(), t.text.subSequence(e,t.text.length).toString(), revision)
     }.getOrNull()
+    internal fun anchor() = readAnchor(true)
+    // null means the input target changed, false means the editor rejected the commit.
+    internal fun commitGesture(at:InputAnchor,value:String):Boolean? {
+        if (!at.matches(anchor())) return null
+        if (!ic.commitText(value, 1)) return false
+        val start = at.start ?: reportedStart
+        expectedCursor = if (start in 0..Int.MAX_VALUE-value.length) start + value.length else -1
+        reportedStart = expectedCursor
+        reportedSelection = false
+        return true
+    }
+    fun snapshot(): Span? = readAnchor(false)?.span()
     fun before(n:Int=320)=runCatching { ic.getTextBeforeCursor(n,0)?.toString().orEmpty() }.getOrDefault("")
     fun key(k:Int) {
         ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,k))

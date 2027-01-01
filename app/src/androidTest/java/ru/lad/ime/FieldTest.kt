@@ -40,6 +40,7 @@ class FieldTest {
         )
         for ((i, profile) in protected.withIndex()) {
             assertTrue("Protected case $i", profile.locked)
+            assertFalse(profile.swipeable)
             assertFalse(profile.suggestions)
             assertFalse(profile.learn)
         }
@@ -64,8 +65,16 @@ class FieldTest {
         val url = field(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_URI)
         assertEquals("url", url.kind)
         assertFalse(url.suggestions || url.learn)
+        assertTrue(url.swipeable)
+        assertFalse(url.spaceBetweenWords)
+        val addressSearch = field(TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_URI) {
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+        }
+        assertTrue(addressSearch.swipeable && addressSearch.spaceBetweenWords)
+        assertFalse(addressSearch.suggestions || addressSearch.learn)
         val silent = field(TYPE_CLASS_TEXT or TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         assertFalse(silent.suggestions || silent.learn)
+        assertTrue(silent.swipeable)
         val anonymous = field(TYPE_CLASS_TEXT) { imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING }
         assertTrue(anonymous.suggestions)
         assertFalse(anonymous.learn)
@@ -94,6 +103,8 @@ class FieldTest {
     private inner class Editor(text: String) : BaseInputConnection(View(context), true) {
         var offset = 0
         var hideSelection = false
+        var noSurrounding = false
+        var noContext = false
         var rejectCommit = false
         var commits = 0
         val content get() = checkNotNull(editable)
@@ -101,9 +112,13 @@ class FieldTest {
             content.append(text)
             Selection.setSelection(content, text.length)
         }
-        override fun getSurroundingText(beforeLength: Int, afterLength: Int, flags: Int) =
-            SurroundingText(content.toString(), Selection.getSelectionStart(content),
+        override fun getSurroundingText(beforeLength: Int, afterLength: Int, flags: Int): SurroundingText? =
+            if (noSurrounding) null else SurroundingText(content.toString(), Selection.getSelectionStart(content),
                 Selection.getSelectionEnd(content), offset)
+        override fun getTextBeforeCursor(length: Int, flags: Int): CharSequence? =
+            if (noContext) null else super.getTextBeforeCursor(length, flags)
+        override fun getTextAfterCursor(length: Int, flags: Int): CharSequence? =
+            if (noContext) null else super.getTextAfterCursor(length, flags)
         override fun getSelectedText(flags: Int): CharSequence? =
             if (hideSelection) null else super.getSelectedText(flags)
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
@@ -116,6 +131,77 @@ class FieldTest {
         val task = FutureTask<Unit> { block() }
         instrumentation.runOnMainSync(task)
         task.get()
+    }
+
+    @Test fun gesturesUseRelativeTextWithoutPermittingAbsoluteEdits() = inEditor {
+        for (missing in listOf(true, false)) {
+            val editor = Editor("Найти ").apply { offset = -1; noSurrounding = missing }
+            val io = FieldIO(editor, 7)
+            assertNull(io.snapshot())
+            val mark = checkNotNull(io.anchor())
+            assertEquals("Найти ", mark.left)
+            assertNull(mark.span())
+            assertFalse(mark.matches(FieldIO(editor, 8).anchor()))
+            assertTrue(mark.matches(io.anchor()))
+            assertTrue(io.commitGesture(mark, "книгу") == true)
+            assertEquals("Найти книгу", editor.content.toString())
+            assertFalse(mark.matches(io.anchor()))
+            val second = checkNotNull(io.anchor())
+            editor.setSelection(1, 1)
+            assertFalse(second.matches(io.anchor()))
+            assertNull(io.commitGesture(second, "лишнее"))
+            assertEquals("Найти книгу", editor.content.toString())
+        }
+    }
+
+    @Test fun noReadbackGesturesStillCheckSelectionAndSession() = inEditor {
+        val editor = Editor("Поле").apply { noSurrounding = true; noContext = true }
+        val io = FieldIO(editor, 41)
+        val hidden = checkNotNull(io.anchor())
+        assertNull(hidden.span())
+        assertTrue(hidden.matches(io.anchor()))
+        assertFalse(hidden.matches(FieldIO(editor, 42).anchor()))
+        io.selectionChanged()
+        assertFalse(hidden.matches(io.anchor()))
+        editor.setSelection(0, 4)
+        val selected = checkNotNull(io.anchor())
+        assertEquals("Поле", selected.selected)
+        editor.setSelection(0, 2)
+        assertFalse(selected.matches(io.anchor()))
+        editor.hideSelection = true
+        io.selectionChanged(0, 2)
+        assertNull(io.anchor())
+        assertNull(FieldIO(editor, 43, 0, 2).anchor())
+    }
+
+    @Test fun noReadbackAcceptsOwnCursorAcknowledgementAndRejectsUserMove() = inEditor {
+        val editor = Editor("").apply { noSurrounding = true; noContext = true }
+        val io = FieldIO(editor, 3, 0, 0)
+        assertTrue(io.commitGesture(checkNotNull(io.anchor()), "доброе") == true)
+        val second = checkNotNull(io.anchor())
+        io.selectionChanged(6, 6)
+        assertTrue(io.commitGesture(second, " утро") == true)
+        val third = checkNotNull(io.anchor())
+        editor.setSelection(2, 2)
+        io.selectionChanged(2, 2)
+        assertNull(io.commitGesture(third, "лишнее"))
+        assertEquals("доброе утро", editor.content.toString())
+    }
+
+    @Test fun absoluteGestureAllowsOnlyCompatibleReadbackAtSamePosition() = inEditor {
+        val editor = Editor("Красная площадь")
+        val io = FieldIO(editor, 6)
+        editor.setSelection(7, 7)
+        val mark = checkNotNull(io.anchor())
+        assertTrue(mark.matches(mark.copy(left = "ная", right = " пл")))
+        assertFalse(mark.matches(mark.copy(left = "ная", right = " тр")))
+        assertFalse(mark.matches(mark.copy(start = 4)))
+        editor.setSelection(0, 7)
+        assertFalse(mark.matches(io.anchor()))
+        val selection = checkNotNull(io.anchor())
+        assertTrue(selection.matches(io.anchor()))
+        assertTrue(io.commitGesture(selection, "Новая") == true)
+        assertEquals("Новая площадь", editor.content.toString())
     }
 
     @Test fun graphemeNavigationAndDeletion() = inEditor {

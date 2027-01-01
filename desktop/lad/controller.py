@@ -1,15 +1,19 @@
 """Connect dictation to the local editor or one specific, verified external field."""
 import sys
+from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QObject, QPoint, QSettings, QTimer, Qt, QEvent
 from PySide6.QtGui import QCursor, QKeyEvent, QKeySequence, QShortcut, QTextCursor
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QSystemTrayIcon
 
 from .assets import PREDICT
 from .audio import Session
 from .fillers import clean_dictation
 from .keyboard import Keyboard
+from .polish import Polish
+from .qwen import MODEL_NAME, MODEL_SIZE, runtime_dir
+from .warm import WarmModels
 from .targets import create_backend
 from .ui import Bubble, COMBO, Window
 
@@ -84,6 +88,17 @@ class Controller(QObject):
         w.keys.toggled.connect(self.keyboard_mode)
         w.fillers.setChecked(self.settings.value("remove_fillers", True, bool))
         w.fillers.toggled.connect(lambda enabled: self.settings.setValue("remove_fillers", enabled))
+        self.model_path = None
+        self.models = WarmModels() if sys.platform == "win32" else None
+        if sys.platform == "win32":
+            folder = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+            configured = self.settings.value("qwen_model", "", str)
+            self.model_path = Path(configured) if configured else folder / "models" / MODEL_NAME
+            w.model_button.clicked.connect(self.choose_model)
+            w.fillers.toggled.connect(self.refresh_model)
+            self.refresh_model()
+            w.neural.toggled.connect(self.neural_mode)
+            w.editor.document().contentsChange.connect(lambda _pos, _removed, added: self.on_input(added))
         self.popup.mic.clicked.connect(self.bubble_clicked)
         self.popup.abort.clicked.connect(self.cancel)
         if not self.backend.available:
@@ -110,6 +125,56 @@ class Controller(QObject):
         if not test:
             self.clock.start()
         self.app.aboutToQuit.connect(self.shutdown)
+
+    @staticmethod
+    def valid_size(path):
+        try:
+            return path.is_absolute() and not path.drive.startswith("\\\\") and path.stat().st_size == MODEL_SIZE
+        except (OSError, ValueError):
+            return False
+
+    def refresh_model(self):
+        w = self.window
+        ready = runtime_dir() is not None and self.valid_size(self.model_path)
+        enabled = ready and w.fillers.isChecked() and self.session is None
+        w.neural.setEnabled(enabled)
+        # A missing model or disabled parent option must not erase the preference.
+        previous = w.neural.blockSignals(True)
+        w.neural.setChecked(enabled and self.settings.value("neural_cleanup", True, bool))
+        w.neural.blockSignals(previous)
+        if not w.neural.isChecked() and self.session is None:
+            self.models.release_editor()
+        w.model_button.setText("Сокращать с Qwen" if ready else "Выбрать Qwen…")
+        w.model_button.setToolTip(f"Заменить модель · {self.model_path}" if ready
+                                  else f"Выберите локальный файл {MODEL_NAME}")
+
+    def neural_mode(self, enabled):
+        self.settings.setValue("neural_cleanup", enabled)
+        if not enabled:
+            self.models.release_editor()
+
+    def choose_model(self):
+        if self.session:
+            return
+        w = self.window
+        if not runtime_dir():
+            w.hint.setText("В этой сборке нет локального движка Qwen.")
+            return
+        name, _ = QFileDialog.getOpenFileName(w, "Выберите локальную модель Qwen3", "",
+                                              "Модель Qwen3 (*.gguf)")
+        if not name:
+            return
+        path = Path(name)
+        if not self.valid_size(path):
+            w.hint.setText(f"Нужен локальный файл {MODEL_NAME} размером 1,1 ГБ.")
+            return
+        self.models.release_editor()
+        self.model_path = path
+        self.settings.setValue("qwen_model", str(path))
+        self.settings.setValue("neural_cleanup", True)
+        w.fillers.setChecked(True)
+        self.refresh_model()
+        w.hint.setText("Qwen выбран. Проверю файл при первом вводе или запуске диктовки.")
 
     def show(self):
         self.window.show()
@@ -143,6 +208,7 @@ class Controller(QObject):
     def keyboard_mode(self, enabled):
         if enabled and self.keyboard is None:
             self.keyboard = Keyboard(PREDICT)
+            self.keyboard.visibility.connect(self.keyboard_visibility)
             self.keyboard.dismissed.connect(lambda: self.window.keys.setChecked(False))
             self.keyboard.typed.connect(self.insert)
             self.keyboard.special.connect(lambda key: self.insert("", key))
@@ -151,6 +217,18 @@ class Controller(QObject):
         self.settings.setValue("keyboard", enabled)
         if enabled and self.window.isActiveWindow():
             self.window.editor.setFocus()
+
+    def keyboard_visibility(self, visible):
+        if self.models and not self.session and not self.quitting:
+            if visible:
+                self.models.prepare_speech()
+            else:
+                self.models.clear()
+
+    def on_input(self, added):
+        if (added and not self.session and self.keyboard and self.keyboard.isVisible()
+                and self.models and self.window.neural.isChecked()):
+            self.models.prepare_editor(self.model_path)
 
     def insert(self, text, key=None):
         if self.session:
@@ -175,6 +253,7 @@ class Controller(QObject):
                     self.backend.press(field, key)
                 else:
                     self.backend.type_text(field, text)
+                    self.on_input(len(text))
                 return
             except (RuntimeError, OSError, ValueError):
                 pass
@@ -215,10 +294,10 @@ class Controller(QObject):
             if self.started and self.ticks % 6 == 0:
                 elapsed = int(monotonic() - self.started)
                 w.timer.setText(f"{elapsed // 60:02}:{elapsed % 60:02}")
-                if self.live and not self.stopping:
+                if self.live and not self.live_error and not self.session.cancelled:
                     if not self.backend.same_target(self.target):
                         self.interrupt("Поле ввода изменилось.")
-                    else:
+                    elif not self.stopping:
                         self.popup.update_text(f"Слушаю · {w.timer.text()}")
             return
         if w.mic.isChecked() and self.backend.clicked() and not self.popup.pointer_down:
@@ -297,6 +376,8 @@ class Controller(QObject):
         w.hint.setText("Подключаю микрофон…")
         w.recording(True)
         w.tray_button.setEnabled(False)
+        # The mic temporarily takes over the virtual keyboard until recording ends.
+        session = self.session = self.session_factory(self.engine)
         if self.keyboard:
             self.keyboard.clear_candidates()
             self.keyboard.hide()
@@ -306,12 +387,29 @@ class Controller(QObject):
             if self.live:
                 self.popup.abort.setToolTip("Отменить диктовку" if self.live.editable else
                                           "Остановить запись без удаления введённых слов")
-        session = self.session = self.session_factory(self.engine)
+        if self.models and isinstance(session, Session):
+            self.models.prepare_speech()
+            session.load_engine = self.models.speech
+        if (self.model_path and w.neural.isChecked() and w.fillers.isChecked()
+                and (not self.live or self.live.editable) and isinstance(session, Session)):
+            session.polish = Polish(self.models.editor(self.model_path), session.editor_status.emit)
+            session.editor_status.connect(self.editor_status)
+            session.finalizing.connect(self.finalizing)
         session.opened.connect(self.opened)
         session.level.connect(w.meter.sample)
         session.partial.connect(self.preview)
         session.finished.connect(self.finished)
         session.start()
+
+    def editor_status(self, message):
+        if self.sender() is self.session and not self.stopping:
+            self.window.hint.setText(f"Идёт диктовка · {message}")
+
+    def finalizing(self):
+        if self.sender() is self.session and not self.live_error and not self.session.cancelled:
+            self.window.hint.setText("Сокращаю последнюю фразу…")
+            if self.target:
+                self.popup.update_text("Завершаю правку…")
 
     def opened(self):
         if self.stopping:
@@ -337,6 +435,8 @@ class Controller(QObject):
     def interrupt(self, message):
         # Latch a lost target for the entire session, even if focus comes back.
         self.live_error = message or "Поле ввода недоступно."
+        if getattr(self.session, "polish", None):
+            self.session.polish.cancel()
         self.stop()
 
     def notify(self, message):
@@ -389,7 +489,11 @@ class Controller(QObject):
 
     def finished(self):
         task = self.session
-        self.engine = task.engine
+        self.engine = None if self.models else task.engine
+        if self.models and isinstance(task, Session):
+            task.engine = None
+            if task.error or self.quitting or not self.window.keys.isChecked():
+                self.models.clear()
         self.session = None
         task.deleteLater()
         self.hide_popup()
@@ -398,12 +502,16 @@ class Controller(QObject):
             return
         w = self.window
         w.recording(False)
+        if sys.platform == "win32":
+            self.refresh_model()
         w.tray_button.setEnabled(True)
         w.hint.setText(self.home_hint)
         text = task.text
         # On a recording error, text may still be a partial hypothesis.
         if text and not task.cancelled and not task.error and w.fillers.isChecked():
-            text = clean_dictation(text) or text
+            text = getattr(task, "cleaned", None) or clean_dictation(text) or text
+            if getattr(task, "polish", None) and task.polish.failed:
+                w.hint.setText("Qwen недоступен. Для оставшихся фраз применена обычная очистка.")
         if self.live:
             self.finish_live(task, text)
         elif task.cancelled or not text:
@@ -446,6 +554,8 @@ class Controller(QObject):
         if self.session:
             self.session.stop(True)
             self.session.wait()
+        if self.models:
+            self.models.clear()
         if self.tray:
             self.tray.hide()
         self.settings.sync()

@@ -19,6 +19,8 @@ class LadIme:InputMethodService() {
     private val ranking=Executors.newSingleThreadExecutor()
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val revise=Reviser()
+    @Volatile private var modelEpoch=0L
+    private var preparing=false
     private lateinit var base:LinearLayout
     private lateinit var extra:LinearLayout
     private lateinit var top:LinearLayout
@@ -35,6 +37,8 @@ class LadIme:InputMethodService() {
     private var manualPrivate=false
     private val privateMode get()=field.locked || manualPrivate || profile=="private" || !Store.ready.isCompleted
     private val prose get()=!privateMode && field.kind=="text" && profile!="code"
+    private val canSwipe get()=!privateMode && field.swipeable && profile!="code" &&
+        Store.bool("swipe") && emojiQuery==null
     private val suggest get()=prose && field.suggestions && Store.bool("suggest")
     private val canLearn get()=prose && field.learn && Store.bool("allow.$pkg")
     private var wide=false
@@ -43,7 +47,7 @@ class LadIme:InputMethodService() {
     private var automatic=false
     private var shiftTime=-1000L
     private var spaceTime=-1000L
-    private var pending:Span?=null
+    private var pending:InputAnchor?=null
     private var wordStart:Span?=null
     private var selectedWords:Span?=null
     private var anchor:Int?=null
@@ -51,6 +55,10 @@ class LadIme:InputMethodService() {
     private var typed=""
     private var catalogVersion=-1
     private var swiping=false
+    private data class Separator(val generation:Long,val editor:FieldIO,val at:InputAnchor,val key:String)
+    private var held:Separator?=null
+    private var correcting=-1L
+    private val busy get()=swiping || held!=null
     // A second stroke may finish while a slower device is ranking the first.
     private val waiting=ArrayDeque<()->Unit>()
     private var replacements:View?=null
@@ -142,7 +150,7 @@ class LadIme:InputMethodService() {
         field=Field.read(info)
         pkg=info.packageName.orEmpty()
         val ic=currentInputConnection ?:return
-        io=FieldIO(ic,session)
+        io=FieldIO(ic,session,info.initialSelStart,info.initialSelEnd)
         active=true
         val navAppearance=WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         window?.window?.insetsController?.setSystemBarsAppearance(if(dark)0 else navAppearance,navAppearance)
@@ -173,7 +181,7 @@ class LadIme:InputMethodService() {
         if(level>=10 && (level!=TRIM_MEMORY_UI_HIDDEN || !isInputViewShown)){
             cancelVoice();revise.cancel();Native.cancel()
             if(::extra.isInitialized) hidePanel()
-            Engines.worker.execute {Engines.unload()}
+            releaseModels()
         }
         super.onTrimMemory(level)
     }
@@ -185,14 +193,52 @@ class LadIme:InputMethodService() {
         io=null
         if(::top.isInitialized)top.removeAllViews()
         candidates=emptyList()
+        releaseModels()
+    }
+    private fun releaseModels(){
+        modelEpoch++
+        preparing=false
+        revise.editor?.close()
+        revise.editor=null
         Engines.worker.execute {Engines.unload()}
+    }
+    private fun speechModel(streaming:Boolean):String {
+        val choice=Store.string("voice")
+        return when {
+            choice in listOf("giga","whisper") && (!streaming || Models.ready(choice)) -> choice
+            Models.ready("giga") -> "giga"
+            else -> "whisper"
+        }
+    }
+    private fun prepareSpeech(){
+        if(!prose || !active || preparing || !keys.isShown || !isInputViewShown)return
+        val streaming=Store.bool("streaming")
+        val fallback=speechModel(streaming).takeIf { Models.ready(it) }
+        if(!streaming && fallback==null)return
+        val raw=Store.string("punctuation","auto")!="auto"
+        val ticket=modelEpoch
+        val app=applicationContext
+        preparing=true
+        Engines.worker.execute {
+            if(modelEpoch==ticket)runCatching { Engines.prepareSpeech(app,streaming,raw,fallback) }
+        }
+    }
+    private fun prepareEditor(explicit:Boolean=false):WarmEditor? {
+        if(!prose || !active || (!explicit && !Store.bool("neuralCleanup")))return null
+        revise.editor?.let { return it }
+        if(!Models.ready("qwen"))return null
+        return WarmEditor(applicationContext).also { revise.editor=it }
+    }
+    override fun onWindowShown(){
+        super.onWindowShown()
+        if(::keys.isInitialized)keys.post { prepareSpeech() }
     }
     private fun clearLocal(){
         generation++
         cancelVoice()
         revise.cancel()
         if(::keys.isInitialized){keys.cancelGesture();hidePanel()}
-        waiting.clear();swiping=false
+        waiting.clear();swiping=false;held=null;correcting=-1
         prefix="";typed="";suppressed.clear();undo=null
         pending=null;wordStart=null;selectedWords=null;anchor=null;preview=null
         caps=false;shift=null;automatic=false;shiftTime=-1000;spaceTime=-1000;proposed=null;proposalFor=""
@@ -207,7 +253,7 @@ class LadIme:InputMethodService() {
             if(field.kind=="text" && profile=="code") "code" else field.kind,
             if(wide)Store.string("wide","split") else Store.string("narrow","normal"),
             Store.bool("digits"),Store.bool("hints"),Store.bool("haptic"),Store.bool("trail"),Store.num("trailColor",0xff00887d.toInt()),
-            suggest && Store.bool("dynamic"),prose && Store.bool("swipe") && emojiQuery==null,
+            suggest && Store.bool("dynamic"),canSwipe,
             Store.string("globe","left"),Store.bool("compact",false),row,Store.num("gap",72),Store.num("hold",350),Store.num("langDp",32),field.enter,field.signed,field.decimal)
         keys.configure(config)
     }
@@ -217,6 +263,11 @@ class LadIme:InputMethodService() {
         recase()
         configure()
         updateCandidates()
+        if(prose){
+            // Let the first frame reach the screen before starting background work.
+            val ticket=modelEpoch
+            keys.postOnAnimation { keys.post { if(ticket==modelEpoch)prepareSpeech() } }
+        } else if(preparing || revise.editor!=null)releaseModels()
     }
     private fun recase(){
         automatic=false
@@ -262,34 +313,47 @@ class LadIme:InputMethodService() {
         refresh()
     }
     private fun updateCandidates() {
-        if(swiping || recording!=null)return
+        if(busy || recording!=null)return
         val ticket=++generation
         val e=io?:return
-        proposed=null;proposalFor=""
+        proposed=null;proposalFor="";correcting=-1
         candidates.forEach{it.text="";it.contentDescription=null;it.setOnClickListener(null)}
         if(!suggest || emojiQuery!=null || !active)return
         val p=Store.predictor?:return
         val b=e.before()
         val w=if(pending!=null) "" else Words.token(b)
+        // A search field may have been cleared by its own button while the
+        // input connection remained active. Keep only a suffix we typed.
+        if(w.isNotEmpty() && typed.length>w.length && typed.endsWith(w))typed=w
         prefix=w
         val ctx=b.dropLast(w.length)
         val lang=ru
         val mode=profile
         val version=Store.changed.get()
         val safe=!Words.guarded(b) && w.lowercase() !in suppressed && typed==w
-        val auto=Store.bool("correct") && safe && w.length>=4
+        val auto=Store.bool("correct") && safe && w.length in 4..24
+        if(auto)correcting=ticket
         ranking.execute {
             if(ticket!=generation)return@execute
             val personal=Store.personal(lang,mode)
+            if(ticket!=generation)return@execute
+            val fix=if(auto)runCatching { p.correct(w,ctx,lang,personal,mode) }.getOrNull() else null
+            if(auto)main.post {
+                if(ticket!=generation || !active || privateMode)return@post
+                correcting=-1
+                if(version==Store.changed.get()){
+                    proposed=fix;proposalFor=b;catalogVersion=version
+                }
+                held?.takeIf { it.generation==ticket }?.let(::releaseSeparator)
+            }
+            if(ticket!=generation)return@execute
             val list=p.suggest(w,ctx,lang,personal,mode)
-            val fix=if(auto) p.correct(w,ctx,lang,personal,mode) else null
             val hint=if(Store.bool("emoji") && (w.isNotEmpty() || b.lastOrNull()?.let{ it in ".!?" }==true))p.emojiHint(b) else null
             val ordered=if(fix!=null) (listOf(w,fix)+list).distinct().take(3) else list
             val result=if(hint==null)ordered else ordered.take(2)+hint
             main.post {
                 if(ticket!=generation || !active || privateMode)return@post
                 if(version!=Store.changed.get()){updateCandidates();return@post}
-                proposed=fix;proposalFor=b;catalogVersion=version
                 candidates.forEachIndexed { i,v ->
                     val value=result.getOrNull(i)?:return@forEachIndexed
                     v.text=value
@@ -299,14 +363,18 @@ class LadIme:InputMethodService() {
                     v.setOnClickListener {
                         if(ticket!=generation || !valid(e) || e.before()!=b || version!=Store.changed.get())return@setOnClickListener
                         if(value==hint){ putEmoji(value);return@setOnClickListener }
-                        val snap=e.snapshot()?:return@setOnClickListener
-                        if(snap.selected.isNotEmpty())return@setOnClickListener
-                        val sep=if(w.isEmpty() && pending==snap && Store.bool("spaces"))" " else ""
+                        val mark=e.anchor()?:return@setOnClickListener
+                        if(mark.selected.isNotEmpty())return@setOnClickListener
+                        val sep=if(w.isEmpty() && pending?.matches(mark)==true && Store.bool("spaces"))" " else ""
                         val chosen=sep+when {caps->value.uppercase();shift?:automatic->value.replaceFirstChar(Char::uppercaseChar);else->value}
-                        if(e.replace(snap,w,chosen)){
+                        val snap=mark.span()
+                        val ok=if(snap!=null)e.replace(snap,w,chosen)
+                            else w.isEmpty() && pending?.matches(mark)==true && e.ic.commitText(chosen,1)
+                        if(ok){
+                            prepareEditor()
                             if(replacements!=null)hidePanel()
                             remember(w,chosen)
-                            pending=e.snapshot()
+                            pending=e.anchor()
                             typed="";shift=null
                             afterKey()
                         }
@@ -320,10 +388,10 @@ class LadIme:InputMethodService() {
         val original=values.first()
         val buttons=values.drop(1).take(2).map { replacement ->
             action(replacement) {
-                if(swiping || !valid(e) || !suggest || pending!=at || !e.replace(at,original,replacement))return@action
+                if(busy || !valid(e) || !suggest || pending?.span()!=at || !e.replace(at,original,replacement))return@action
                 hidePanel()
                 remember(original,replacement)
-                pending=e.snapshot()
+                pending=e.anchor()
                 if(canLearn && !Words.guarded(at.left)) Store.learn(replacement,ru,profile)
                 afterKey()
             }.apply { contentDescription="Заменить $original на $replacement" }
@@ -334,43 +402,71 @@ class LadIme:InputMethodService() {
     }
     private fun swipe(points:List<TracePoint>,map:Map<Char,Pair<Float,Float>>) {
         val e=io?:return
-        if(!prose || !valid(e))return
-        if(swiping){
+        if(!canSwipe || !valid(e))return
+        if(busy){
             if(waiting.size<50)waiting.addLast{swipe(points,map)}
             return
         }
-        val p=Store.predictor?:return say("Словари загружаются")
-        val snap=e.snapshot()?:return say("Редактор не показал позицию курсора")
-        if(snap.selected.isNotEmpty())return
+        val snap=e.anchor()?:return say("Редактор не показал позицию курсора")
         if(replacements==null)stopWork()
         val ticket=++generation
         swiping=true
+        val p=Store.predictor
+        if(p==null){
+            // A first gesture can finish before the background dictionary load.
+            scope.launch {
+                var attempts=0
+                while(ticket==generation && Store.predictor==null && attempts++<30)delay(40)
+                if(ticket!=generation)return@launch
+                swiping=false
+                if(!valid(e) || !canSwipe || !snap.matches(e.anchor())){waiting.clear();return@launch}
+                if(Store.predictor==null)say("Словари загружаются") else swipe(points,map)
+                drainKeys()
+            }
+            return
+        }
         val lang=ru
         val mode=profile
+        val useHistory=suggest && field.learn
+        val context=if(suggest) snap.left.takeLast(320) else ""
         ranking.execute {
-            val options=runCatching{p.swipe(points,map,snap.left,lang,Store.personal(lang,mode),mode)}.getOrDefault(emptyList())
+            val options=runCatching{
+                p.swipe(points,map,context,lang,if(useHistory) Store.personal(lang,mode) else emptyMap(),mode)
+            }.getOrDefault(emptyList())
             main.post {
                 if(ticket!=generation)return@post
                 swiping=false
-                if(!valid(e) || privateMode || e.snapshot()!=snap){waiting.clear();return@post}
+                if(!valid(e) || !canSwipe){waiting.clear();return@post}
                 if(replacements!=null)hidePanel()
                 if(options.isNotEmpty()) {
                     val list=options.map{when{caps->it.uppercase();shift?:automatic->it.replaceFirstChar(Char::uppercaseChar);else->it}}
-                    val sep=if(Store.bool("spaces") && snap.left.lastOrNull()?.isLetter()==true && !Words.guarded(snap.left))" " else ""
+                    val priorWord=snap.left.lastOrNull()?.isLetter()==true ||
+                        (snap.left.isEmpty() && pending?.matches(snap)==true)
+                    val sep=if(field.spaceBetweenWords && snap.selected.isEmpty() && Store.bool("spaces") &&
+                        priorWord && !Words.guarded(snap.left))" " else ""
                     val v=sep+list.first()
-                    if(e.ic.commitText(v,1)) {
-                        remember("",v)
-                        typed="";pending=e.snapshot();shift=null;recase();configure()
-                        pending?.let { offerReplacements(e,it,list) }
+                    val accepted=e.commitGesture(snap,v)
+                    if(accepted==null){waiting.clear();return@post}
+                    if(accepted) {
+                        prepareEditor()
+                        if(suggest)remember(snap.selected,v) else undo=null
+                        typed="";shift=null;recase();configure()
+                        pending=if(field.spaceBetweenWords) e.anchor()?.takeIf {
+                            it.selected.isEmpty() && (it.left.endsWith(v) || (it.start==null && it.left.isEmpty()))
+                        } else null
+                        pending?.span()?.let { offerReplacements(e,it,list) }
                         updateCandidates()
-                    }
+                    } else say("Редактор не принял слово")
                 } else {
                     say("Слово не найдено. Можно набрать по буквам.")
                     updateCandidates()
                 }
-                while(!swiping && waiting.isNotEmpty())waiting.removeFirst().invoke()
+                drainKeys()
             }
         }
+    }
+    private fun drainKeys(){
+        while(!busy && waiting.isNotEmpty()) waiting.removeFirst().invoke()
     }
     private fun afterKey(){recase();configure();updateCandidates()}
     private fun remember(old:String,now:String,auto:Boolean=false){
@@ -396,10 +492,11 @@ class LadIme:InputMethodService() {
         val e=io?:return
         if(!active)return
         if(cmd==":geometry") {
-            if(swiping){generation++;swiping=false;waiting.clear()}
+            // An already completed gesture carries its own immutable key map.
+            // KeysView cancels any unfinished touch when it changes size.
             cancelVoice();revise.cancel();preview=null;hidePanel();return
         }
-        if(swiping){if(waiting.size<50)waiting.addLast{event(cmd)};return}
+        if(busy){if(waiting.size<50)waiting.addLast{event(cmd)};return}
         if(emojiQuery!=null && cmd !in listOf(":lang",":shift",":menu")){
             val old=emojiQuery.orEmpty()
             val query=when(cmd) {
@@ -415,6 +512,17 @@ class LadIme:InputMethodService() {
         if(cmd.startsWith(":selectWords:") || cmd==":cancelWords" || cmd==":deleteWords"){
             if(!privateMode) wordGesture(cmd,e)
             return
+        }
+        if(correcting==generation && suggest && (cmd==":space" || cmd in listOf(".",",","!","?",":",";"))){
+            val snap=e.anchor()
+            if(snap?.start!=null && snap.selected.isEmpty() && snap.left.endsWith(typed)){
+                val key=Separator(generation,e,snap,cmd)
+                held=key
+                // A cold first lookup may take longer on slower devices.
+                // Release immediately on completion, or type literally on timeout.
+                main.postDelayed({releaseSeparator(key)},220)
+                return
+            }
         }
         stopWork()
         val now=SystemClock.uptimeMillis()
@@ -464,6 +572,19 @@ class LadIme:InputMethodService() {
         shiftTime=-1000
         afterKey()
     }
+    // A fast space can beat the background ranker. Wait without blocking the UI,
+    // then replay later keys (including undo) against the same editor in order.
+    private fun releaseSeparator(key:Separator) {
+        if(held!==key)return
+        held=null
+        correcting=-1
+        if(generation!=key.generation || !valid(key.editor) || !key.at.matches(key.editor.anchor())){
+            waiting.clear()
+            return
+        }
+        event(key.key)
+        drainKeys()
+    }
     private fun insert(e:FieldIO,s:String,now:Long){
         val space=s==" "
         val boundary=space || s in listOf(".",",","!","?",":",";")
@@ -472,14 +593,15 @@ class LadIme:InputMethodService() {
         val w=Words.token(left)
         val supported=prose && !Words.guarded(left)
         val fix=if(supported && suggest && left==proposalFor && w==typed && catalogVersion==Store.changed.get())proposed else null
-        val snap=if((space || fix!=null || pending!=null) && prose)e.snapshot() else null
-        val deferred=letter && pending!=null && pending==snap && Store.bool("spaces") &&
-            snap?.left?.lastOrNull()?.let { it.isLetter() || it in ")]»”" }==true
+        val mark=if(pending!=null && field.spaceBetweenWords)e.anchor() else null
+        val snap=if((space || fix!=null) && prose)mark?.span()?:e.snapshot() else null
+        val deferred=letter && pending?.matches(mark)==true && Store.bool("spaces") &&
+            (mark?.left?.isEmpty()==true || mark?.left?.lastOrNull()?.let { it.isLetter() || it in ")]»”" }==true)
         pending=null
         undo=null
         var done=false
         if(snap!=null && snap.selected.isEmpty()){
-            if(space && Store.bool("double") && Words.doubleSpace(left,now-spaceTime) && e.replace(snap," ",". ")) {
+            if(space && field.suggestions && Store.bool("double") && Words.doubleSpace(left,now-spaceTime) && e.replace(snap," ",". ")) {
                 remember(" ",". ",true);done=true
             } else if(boundary && fix!=null && w.isNotEmpty() && e.replace(snap,w,fix+s)) {
                 remember(w+s,fix+s,true)
@@ -496,6 +618,7 @@ class LadIme:InputMethodService() {
             if(space && supported && typed==w && w.isNotEmpty() && canLearn && snap?.selected?.isEmpty()==true)
                 Store.learn(w,ru,profile)
         }
+        if(s.isNotEmpty())prepareEditor()
         typed=if(letter && prose)(if(deferred)s else typed+s).takeLast(48) else ""
         if(space)spaceTime=if(done)-1000 else now
         if(letter)shift=null
@@ -603,6 +726,7 @@ class LadIme:InputMethodService() {
         val a=t?.segment() ?: e.ic.getSelectedText(0)?.toString() ?: e.before(1001)
         if(a.length>1000)return say("Выделите часть текста до 1 000 символов")
         preview=t
+        if(kind=="fix" || kind=="emoji")prepareEditor(explicit=true)
         show(line(label("Обработка…"),action("Отменить"){stopWork()}))
         revise.request(a,kind) { b,note ->
             if(!valid(e) || !prose || t!=e.snapshot()) {hidePanel();return@request}
@@ -629,7 +753,9 @@ class LadIme:InputMethodService() {
     private fun putEmoji(icon:String) {
         val e=io?:return
         if(!valid(e)||privateMode)return
-        if(e.ic.commitText(icon,1) && canLearn){
+        if(!e.ic.commitText(icon,1))return
+        prepareEditor()
+        if(canLearn){
             val key="recent.$profile"
             Store.set(key,(listOf(icon)+Store.string(key).split(' ')).distinct().take(40).joinToString(" "))
         }
@@ -663,22 +789,18 @@ class LadIme:InputMethodService() {
     private var recording:VoiceInput?=null
     private var take=0L
     private var live:LiveSpeech?=null
+    private var cleanup:LiveCleanup?=null
     private var draft:VoiceDraft?=null
     private var lastSpoken=""
     private var voiceStatus:TextView?=null
     private fun voice(){
         val e=io?:return
         if(!prose || !valid(e) || recording!=null)return
-        if(swiping){if(waiting.size<50)waiting.addLast{voice()};return}
+        if(busy){if(waiting.size<50)waiting.addLast{voice()};return}
         stopWork()
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){launch("MicPermission");return}
         val streaming=Store.bool("streaming")
-        val choice=Store.string("voice")
-        val model=when {
-            choice in listOf("giga","whisper") && (!streaming || Models.ready(choice)) -> choice
-            Models.ready("giga") -> "giga"
-            else -> "whisper"
-        }
+        val model=speechModel(streaming)
         val fallback=model.takeIf { Models.ready(it) }
         if(!streaming && fallback==null){
             show(line(label("Включите потоковый ввод или добавьте модель",13),action("Настройки"){launch("Home")}));return
@@ -689,7 +811,10 @@ class LadIme:InputMethodService() {
         candidates.forEach {it.text="";it.contentDescription=null;it.setOnClickListener(null)}
         draft=editor
         val voiceMode=Store.string("punctuation","auto")
-        val fragments=Dictation.Fragments(voiceMode,Store.bool("removeFillers"))
+        val clean=Store.bool("removeFillers")
+        val warm=if(voiceMode=="auto" && clean)prepareEditor() else null
+        val neural=warm!=null
+        val fragments=Dictation.Fragments(voiceMode,clean && !neural)
         val lang=Store.string("language","auto")
         lastSpoken=""
         val id=++take
@@ -715,15 +840,21 @@ class LadIme:InputMethodService() {
             cancelVoice()
             if(valid(e))say(reason)
         }
+        val polish=if(warm!=null) LiveCleanup(warm,Store.bool("spaces"),
+            onText={text,final->if(id==take)voiceText(e,editor,text,final)},
+            onStatus={message->if(id==take)title.text=if(editor.deferred)"●  Панель · $message" else "●  $message"},
+            onDone={if(id==take)completeVoice(e,editor)}) else null
+        cleanup=polish
         val speech=LiveSpeech(applicationContext,streaming,voiceMode!="auto",fallback,lang,
             onText={text,final,seam-> if(id==take) {
                 val part=fragments.next(text,final,seam,field.multi,Store.bool("cap"))
-                voiceText(e,editor,part,final)
+                if(polish!=null)polish.input(part,final) else voiceText(e,editor,part,final)
             }},
             onError=::failure,
-            onDone={if(id==take)completeVoice(e,editor)},
+            onDone={if(id==take){if(polish!=null)polish.finish() else completeVoice(e,editor)}},
             onFallback={if(id==take)title.text="●  Резерв · $batchName · по фразам"})
         live=speech
+        polish?.start()
         val cap=VoiceInput(this,speech::partial,speech::complete,speech::finish,::failure)
         recording=cap
         show(title,viewport,line(action("Готово",true){
@@ -742,9 +873,7 @@ class LadIme:InputMethodService() {
     private fun voiceText(e:FieldIO,editor:VoiceDraft,part:String,final:Boolean) {
         if(!voiceCurrent(e,editor,!editor.deferred)){cancelVoice();hidePanel();return}
         val left=editor.before
-        val gap=part.isNotEmpty() && left.isNotEmpty() && !part.first().isWhitespace() &&
-            !left.last().isWhitespace() && left.last() !in "([«@#/-_" &&
-            part.first() !in ".,?!:;)%/-_…" && Store.bool("spaces")
+        val gap=SentenceBuffer.needsGap(left,part) && Store.bool("spaces")
         val value=if(gap)" $part" else part
         val history=if(editor.deferred)editor.panelTail else lastSpoken.takeLast(100)
         voiceStatus?.text=(history+value).ifBlank{"Говорите…"}
@@ -802,6 +931,8 @@ class LadIme:InputMethodService() {
         cap?.cancel()
         live?.close()
         live=null
+        cleanup?.close()
+        cleanup=null
         if(cap!=null)Native.cancel()
         val e=io
         if(e!=null && currentInputConnection===e.ic)draft?.cancel()
@@ -811,9 +942,10 @@ class LadIme:InputMethodService() {
         super.onUpdateSelection(oldSelStart,oldSelEnd,newSelStart,newSelEnd,candidatesStart,candidatesEnd)
         val e=io?:return
         if(!active || privateMode || (oldSelStart==newSelStart && oldSelEnd==newSelEnd))return
+        e.selectionChanged(newSelStart,newSelEnd)
         if(preview!=null && preview!=e.snapshot())stopWork()
         if(recording!=null && (currentInputConnection!==e.ic || draft?.current()!=true)){cancelVoice();hidePanel()}
-        if(pending!=null && pending!=e.snapshot()){
+        if(pending?.matches(e.anchor())==false){
             pending=null
             if(replacements!=null)hidePanel()
             if(recording==null)updateCandidates()

@@ -1,5 +1,7 @@
 package ru.lad.ime
 
+import java.io.DataInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import kotlin.math.abs
@@ -23,7 +25,11 @@ internal class PredictLexicon(
     val model = PredictModel(open("predict/$code.bin"))
     val forms = FormIndex.load(code, open, map)
     val alphabet = rows.joinToString("")
-    private val counts = HashMap<String, Int>(if (code == "ru") 108000 else 76000)
+    private class Entry(val count: Int) {
+        var popularity = ln(1f + count)
+    }
+    private val counts = HashMap<String, Entry>(if (code == "ru") 108000 else 76000)
+    val typos: TypoSearch
     private val sorted: Array<String>
     private val byEnd = HashMap<Int, MutableList<String>>()
     private val x = IntArray(1200) { -10 }
@@ -37,7 +43,7 @@ internal class PredictLexicon(
             for (line in lines) {
                 val tab = line.indexOf('\t')
                 val key = line.substring(0, tab)
-                if (counts.putIfAbsent(key, line.substring(tab + 1).toInt()) != null) continue
+                if (counts.putIfAbsent(key, Entry(line.substring(tab + 1).toInt())) != null) continue
                 if (first.size < 4) first.add(key)
                 if ('ё' in key) alternatives.putIfAbsent(normalizedE(key), key)
                 if (key.length in 2..24 && key.all { it in alphabet }) {
@@ -50,6 +56,25 @@ internal class PredictLexicon(
         load("$code.extra.tsv")
         frequent = first
         sorted = counts.keys.sorted().toTypedArray()
+        // Optional cross-domain frequencies. Reject stale ordering as a whole
+        // so a rebuilt TSV can never assign a word its neighbour's weight.
+        try {
+            DataInputStream(open("predict/$code.usage").buffered()).use { stream ->
+                if (stream.readInt() != 0x55534731 || stream.readInt() != sorted.contentHashCode()) return@use
+                val usage = ByteArray(sorted.size).also(stream::readFully)
+                if (stream.read() != -1) return@use
+                val offset = if (code == "ru") 1.65f else .65f
+                for (i in sorted.indices) {
+                    val entry = counts.getValue(sorted[i])
+                    val z = (usage[i].toInt() and 255) / 25f
+                    val prior = (z * 2.302585f - offset).coerceIn(2f, 15f)
+                    entry.popularity = if (z > 0) .58f * entry.popularity + .42f * prior
+                        else (entry.popularity - 1.3f).coerceAtLeast(0f)
+                }
+            }
+        } catch (_: IOException) {
+            // Core frequency from the TSV is available offline on its own.
+        }
         rows.forEachIndexed { row, line ->
             val text = line.removePrefix("ё")
             text.forEachIndexed { column, ch ->
@@ -59,11 +84,13 @@ internal class PredictLexicon(
         }
         // Ё is to the left of 1, not on the same row as Я.
         if ('ё' in alphabet) { x['ё'.code] = 0; y['ё'.code] = -1 }
+        typos = TypoSearch(this, sorted)
     }
 
     private fun edge(a: Char, b: Char) = (a.code shl 16) or b.code
     fun trajectories(a: Char, b: Char): List<String> = byEnd[edge(a, b)].orEmpty()
-    fun frequency(key: String): Int = counts[key] ?: 0
+    fun frequency(key: String): Int = counts[key]?.count ?: 0
+    fun popularity(key: String): Float = counts[key]?.popularity ?: 0f
     fun known(word: String): Boolean = counts.containsKey(word) || alternatives.containsKey(word) ||
         (forms?.frequency(word) ?: 0) > 0
     fun withYo(word: String): String? = alternatives[word]
@@ -80,6 +107,27 @@ internal class PredictLexicon(
     fun matching(prefix: String, consume: (String) -> Unit) {
         var i = start(prefix)
         while (i < sorted.size && sorted[i].startsWith(prefix)) consume(sorted[i++])
+    }
+
+    /** One slip in the typed part, followed by an untyped suffix. Each
+     * variant scans only a contiguous range of the core dictionary. */
+    fun nearby(prefix: String, consume: (String) -> Unit) {
+        if (prefix.length !in 3..16 || prefix.any { it !in alphabet }) return
+        val chars = prefix.toCharArray()
+        for (i in chars.indices) {
+            val original = prefix[i]
+            for (c in alphabet) if (original != c && neighbors(original, c)) {
+                chars[i] = c
+                matching(chars.concatToString(), consume)
+            }
+            if (i > 0 && original != prefix[i - 1]) {
+                chars[i] = prefix[i - 1]
+                chars[i - 1] = original
+                matching(chars.concatToString(), consume)
+                chars[i - 1] = prefix[i - 1]
+            }
+            chars[i] = original
+        }
     }
 
     fun probable(prefix: String): Boolean {
@@ -118,6 +166,7 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
             if (words.size > 3) { words.removeAt(3); values.removeAt(3) }
         }
         fun list(): List<String> = words.toList()
+        fun isEmpty() = words.isEmpty()
         fun bestWithMargin(gap: Float): String? =
             words.firstOrNull()?.takeIf { values.size < 2 || values[0] - values[1] >= gap }
     }
@@ -125,7 +174,7 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
     private fun corrections(
         key: String, db: PredictLexicon, ctx: PredictModel.Context?, profile: String,
         suggestForms: Boolean = false,
-        include: (String, Float) -> Unit
+        include: (String, Float, Float) -> Unit
     ) {
         if (key.length !in 3..24 || key.any { it !in db.alphabet } || db.known(key)) return
         fun offer(w: String, bonus: Float) {
@@ -136,9 +185,10 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
                 count = db.forms?.frequency(w) ?: 0
             }
             if (count == 0 || w.length < 3) return
-            val score = .35f * ln(count.toFloat()) + bonus + .32f * (ctx?.lift(w) ?: 0f) +
+            val prior = db.popularity(w).takeIf { it > 0f } ?: ln(1f + count)
+            val score = .35f * prior + bonus + .4f * (ctx?.relevance(w) ?: 0f) +
                 .4f * profileWeight(w, profile)
-            include(w, score)
+            include(w, score, bonus)
         }
         for (i in 0..key.length) {
             val left = key.substring(0, i)
@@ -157,6 +207,11 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
 
     fun correct(
         word: String, context: String, ru: Boolean, personal: Map<String, Int>, profile: String
+    ): String? = spelling(word, context, ru, personal, profile, forPrediction = false)
+
+    private fun spelling(
+        word: String, context: String, ru: Boolean, personal: Map<String, Int>, profile: String,
+        forPrediction: Boolean
     ): String? {
         if (profile == "code" || profile == "private" || word.length !in 4..24 ||
             word.drop(1).any { it.isUpperCase() } && !word.all { it.isUpperCase() } ||
@@ -166,16 +221,72 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
         val db = language(ru)
         if (key.any { it !in db.alphabet } || db.known(key) ||
             personal.any { canonical(it.key) == key && it.value >= 2 }) return null
-        val ctx = if (context.isBlank()) null else db.model.infer(context)
-        val choices = Choices()
-        corrections(key, db, ctx, profile) { w, score ->
-            if (db.frequency(w) >= (if (ru) 350 else 850)) choices.add(w, score)
-        }
-        val gap = if (ru) .85f else 1.05f
-        val best = choices.bestWithMargin(gap) ?: return null
         if (word[0].isUpperCase() && context.isNotBlank() &&
             context.trimEnd().lastOrNull() !in listOf('.', '!', '?', '\n')) return null
-        return caseLike(best, word)
+        val ctx = if (context.isBlank()) null else db.model.infer(context)
+        val choices = Choices()
+        val floor = if (ru) 350 else 850
+        var highest = Float.NEGATIVE_INFINITY
+        var closest = 0f
+        corrections(key, db, ctx, profile) { w, score, bonus ->
+            if (db.frequency(w) >= floor) {
+                choices.add(w, score)
+                if (score > highest) {
+                    highest = score
+                    closest = bonus
+                }
+            }
+        }
+        // Inference can use a likely neighbour even when the two best
+        // alternatives are too close to safely replace the typed word.
+        val gap = if (forPrediction) .45f else if (ru) .85f else 1.05f
+        val single = choices.bestWithMargin(gap)
+        // Earlier words may be names or unfamiliar inflections. Only use a
+        // neighbouring key or a transposition, never infer missing syllables.
+        if (forPrediction) return single?.takeIf { closest >= 1.2f && it.length == key.length }
+        if (single == null && !choices.isEmpty()) return null
+        if (single != null) {
+            // An unfamiliar name or slang word can look like an ordinary
+            // noun with its initial removed. Keep such repairs optional.
+            if (word[0].isUpperCase() && closest < 2f) {
+                if (closest < 0f || single.first() != key.first()) return null
+                if (key.length <= 6 && key.length == single.length &&
+                    db.frequency(single) < floor * 40 && (ctx?.relevance(single) ?: 0f) < 2f) return null
+            }
+            if (key.length <= 6 && single == key.drop(1) && key[0] != key[1] &&
+                (ctx?.relevance(single) ?: 0f) < 2f) return null
+        }
+        if (single != null && (closest >= 1.2f || db.frequency(single) >= floor * 4))
+            return caseLike(single, word)
+
+        // A low-frequency word one distant key away is sometimes a worse
+        // explanation than two neighbouring keys in a common word.
+        val multi = db.typos.best(key, ctx, profile, capitalized = word[0].isUpperCase())
+        val best = when {
+            single == null -> multi
+            multi == null -> single
+            db.popularity(multi) - db.popularity(single) >= 2.4f &&
+                (ctx == null || ctx.relevance(multi) >= ctx.relevance(single)) -> multi
+            else -> single
+        }
+        return best?.let { caseLike(it, word) }
+    }
+
+    // A misspelt previous word can hide an otherwise strong continuation.
+    // Use a confident spelling only for inference, never edit earlier text.
+    private fun predictionContext(
+        context: String, ru: Boolean, personal: Map<String, Int>, profile: String
+    ): PredictModel.Context? {
+        if (context.isBlank()) return null
+        val db = language(ru)
+        val window = context.takeLast(320).trimEnd(' ', '\t')
+        val last = window.takeLastWhile { it.isLetter() }
+        if (last.length in 4..24 && !db.known(canonical(last))) {
+            val before = window.dropLast(last.length)
+            val repair = spelling(last, before, ru, personal, profile, forPrediction = true)
+            if (repair != null) return db.model.infer(before + repair)
+        }
+        return db.model.infer(context)
     }
 
     fun suggest(
@@ -186,7 +297,7 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
         val key = canonical(prefix)
         if (prefix.length > 30 || key.any { it !in db.alphabet && it !in "'-" } ||
             key.isNotEmpty() && technical(context, prefix)) return emptyList()
-        val ctx = if (context.isBlank()) null else db.model.infer(context)
+        val ctx = predictionContext(context, ru, personal, profile)
         if (key.isEmpty()) {
             val options = ctx?.best { w ->
                 profileWeight(w, profile) + .38f * ln((1 + (personal[w] ?: 0).coerceIn(0, 100)).toFloat())
@@ -196,15 +307,23 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
 
         val top = Choices()
         top.add(prefix, 100f)
-        fun add(w: String) {
-            val count = db.frequency(w)
-            if (w != key) {
-                val score = ln(count.toFloat()) - .25f * (w.length - key.length) +
-                    (ctx?.lift(w) ?: 0f) * .65f + profileWeight(w, profile)
-                top.add(caseLike(w, prefix), score)
-            }
+        fun complete(w: String, penalty: Float) {
+            if (w.length <= key.length) return
+            val score = .83f * db.popularity(w) - .30f * (w.length - key.length) +
+                1.15f * (ctx?.relevance(w) ?: 0f) + profileWeight(w, profile) - penalty
+            top.add(caseLike(w, prefix), score)
         }
+        fun add(w: String) = complete(w, 0f)
         db.matching(key, ::add)
+        // Before the third keystroke consider only strong predictions, not
+        // every dictionary word starting within one key of a short prefix.
+        if (key.length == 2 && ctx != null) for (candidate in ctx.best()) {
+            if (candidate.length <= 2 || ctx.relevance(candidate) < 2f) continue
+            val i = if (candidate[0] == key[0]) 1 else 0
+            if (candidate[1 - i] == key[1 - i] && db.neighbors(key[i], candidate[i]))
+                complete(candidate, 2.35f)
+        }
+        db.nearby(key) { w -> complete(w, 2.35f) }
         // A rare form may be suggested or protected against replacement, but
         // cannot by itself trigger an automatic substitution.
         db.forms?.matching(key) { w, freq ->
@@ -213,8 +332,8 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
                 freq >= 500 && profile == "chat" -> 1.6f
                 else -> 0f
             }
-            top.add(caseLike(w, prefix), ln(freq.toFloat()) - .25f * (w.length - key.length) +
-                .65f * (ctx?.lift(w) ?: 0f) + bonus)
+            top.add(caseLike(w, prefix), .83f * ln(1f + freq) - .30f * (w.length - key.length) +
+                1.15f * (ctx?.relevance(w) ?: 0f) + bonus)
         }
         if (ru && 'е' in key) {
             for (i in key.indices) if (key[i] == 'е')
@@ -225,11 +344,13 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
             val lower = canonical(name)
             if (lower.isEmpty() || lower.first() !in db.alphabet ||
                 !normalizedE(lower).startsWith(normalizedE(key))) continue
-            val score = if (weight < 2) 6.3f else 16f + ln(weight.toFloat())
+            val score = if (weight < 2) 4.5f else 18f + ln(weight.toFloat())
             top.add(caseLike(name, prefix), score - .22f * (name.length - prefix.length))
         }
-        corrections(key, db, ctx, profile, suggestForms = true) { w, value ->
-            top.add(caseLike(w, prefix), 6.7f + value)
+        corrections(key, db, ctx, profile, suggestForms = true) { w, value, _ ->
+            val prior = db.popularity(w)
+            val score = 1.25f + value + .29f * prior + .72f * (ctx?.relevance(w) ?: 0f)
+            top.add(caseLike(w, prefix), score)
         }
         return top.list()
     }
@@ -250,9 +371,9 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
     ): List<String> {
         if (profile == "private" || profile == "code") return emptyList()
         val db = language(ru)
-        val ctx = if (context.isBlank()) null else db.model.infer(context)
+        val ctx = predictionContext(context, ru, personal, profile)
         return PredictTrace(db).decode(points, map, personal) { word ->
-            (ctx?.lift(word) ?: 0f) + profileWeight(word, profile)
+            (ctx?.relevance(word) ?: 0f) + profileWeight(word, profile)
         }.map { caseLike(it, "") }
     }
 

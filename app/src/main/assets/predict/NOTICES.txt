@@ -18,6 +18,17 @@ https://creativecommons.org/licenses/by-sa/4.0/
 Адаптированные словари распространяются на условиях CC BY-SA 4.0.
 https://creativecommons.org/licenses/by-sa/4.0/
 
+Частоты слов ru.usage и en.usage
+Данные wordfreq © 2022 Robyn Speer, CC BY-SA 4.0. Использованы таблицы
+large_ru и large_en для слов из ru.tsv, en.tsv и соответствующих *.extra.tsv.
+Частоты по шкале Ципфа округлены с шагом 0,04 и упакованы по байту на слово.
+Для слов с «ё» при отсутствии частоты проверен вариант с «е».
+Русская таблица взята из https://pypi.org/project/wordfreq/3.1.1/
+Английская из https://github.com/rspeer/wordfreq/tree/912caf64b657478d1dff1138efdc078947d54bb1
+Исходные корпуса, авторы и условия указаны в RU-NOTICE.txt и NOTICE-EN.txt.
+Производные таблицы распространяются под CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+
 Модель swipe.bin
 Обучена для «Клавдии» на искусственных траекториях по словам из ru.tsv и
 en.tsv (источник и условия указаны выше). Жесты пользователей не собирались.

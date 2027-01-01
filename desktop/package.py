@@ -1,5 +1,6 @@
 """Build the native desktop bundle and archive offline after python prepare.py."""
 
+from filecmp import cmp
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
 import os
@@ -16,6 +17,33 @@ from lad import APP_NAME, EXECUTABLE, __version__
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
+
+
+def llama_runtime():
+    """Optional Windows CPU backend. Never copy a whole engine or model directory."""
+    source = os.environ.get("KLAVDIA_LLAMA_DIR")
+    if not source or sys.platform != "win32":
+        return []
+    if platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise RuntimeError("This llama.cpp runtime requires Windows x64")
+    folder = Path(source).resolve()
+    entries = []
+    for dest, names in (
+        ("llama", (
+            "llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll",
+            "mtmd.dll", "ggml.dll", "ggml-base.dll", "libomp.dll", "ggml-cpu-x64.dll",
+            "ggml-cpu-haswell.dll", "ggml-cpu-alderlake.dll", "ggml-cpu-zen4.dll",
+        )),
+        ("licenses/llama", (
+            "BUILD-COMMIT.txt", "LICENSE-llama.cpp", "LICENSE-LLVM-OpenMP", "LICENSE-BoringSSL",
+        )),
+    ):
+        for name in names:
+            path = folder / name
+            if not path.is_file() or path.is_symlink():
+                raise RuntimeError(f"Missing file in KLAVDIA_LLAMA_DIR: {name}")
+            entries.append((f"{dest}/{name}", str(path), "DATA"))
+    return entries
 
 
 def license_files():
@@ -57,6 +85,8 @@ def license_files():
         "Model and dictionary notices are alongside the assets in stream and predict.",
         f"Python {platform.python_version()} · https://github.com/python/cpython",
     ]
+    if llama_runtime():
+        notes.append("llama.cpp CPU · https://github.com/ggml-org/llama.cpp · licenses/llama")
     names = ["PySide6-Essentials", "shiboken6", "numpy", "onnxruntime", "sounddevice",
              "soxr", "cffi", "pycparser", "packaging", "PyInstaller", "protobuf", "flatbuffers"]
     if sys.platform == "win32":
@@ -92,7 +122,7 @@ def make_icon():
         return
     from PySide6.QtCore import QBuffer, QIODevice
     from PySide6.QtGui import QGuiApplication
-    from lad.art import LOGO, render
+    from lad.art import ICON_SIZES, LOGO, render
 
     app = QGuiApplication([EXECUTABLE, "-platform", "offscreen"])
     BUILD.mkdir(exist_ok=True)
@@ -107,16 +137,15 @@ def make_icon():
         subprocess.run(["iconutil", "-c", "icns", "-o", BUILD / f"{EXECUTABLE}.icns", folder], check=True)
     else:
         # The ICO directory points directly to PNG images at each resolution.
-        sizes = (16, 24, 32, 48, 64, 128, 256)
-        header = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
+        header = bytearray(struct.pack("<HHH", 0, 1, len(ICON_SIZES)))
         payload = bytearray()
-        for n in sizes:
+        for n in ICON_SIZES:
             buffer = QBuffer()
             buffer.open(QIODevice.WriteOnly)
             if not render(LOGO, n).save(buffer, "PNG"):
                 raise RuntimeError("Cannot render Windows icon")
             png = bytes(buffer.data())
-            offset = 6 + 16 * len(sizes) + len(payload)
+            offset = 6 + 16 * len(ICON_SIZES) + len(payload)
             header.extend(struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(png), offset))
             payload.extend(png)
         (BUILD / f"{EXECUTABLE}.ico").write_bytes(header + payload)
@@ -128,6 +157,9 @@ def verify(bundle):
 
     mac = sys.platform == "darwin"
     files = bundle / ("Contents/Resources" if mac else "_internal")
+    for relative, source, _ in llama_runtime():
+        if not (files / relative).is_file() or not cmp(files / relative, source, shallow=False):
+            raise RuntimeError(f"Missing or changed llama.cpp component: {relative}")
     for folder, names in (("stream", MODEL), ("predict", WORDS)):
         for name in names:
             if not (files / "assets" / folder / name).is_file():

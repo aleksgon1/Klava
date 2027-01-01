@@ -33,7 +33,7 @@ internal class LiveSpeech(
     init {
         worker.execute {
             if (!closed && streaming) attempt {
-                stream = Engines.openStream(app, raw)
+                stream = Engines.openSpeech(app, "stream", raw)
             }
         }
     }
@@ -98,16 +98,13 @@ internal class LiveSpeech(
 
     private fun recognizePhrase(samples: FloatArray): String? {
         return try {
-            val decoder = batch ?: run {
-                Engines.unload()
-                SpeechLink(app, checkNotNull(fallback), false).also { batch = it }
-            }
+            val decoder = batch ?: Engines.openSpeech(app, checkNotNull(fallback)).also { batch = it }
             if (closed) return null
             decoder.accept(samples)
             if (closed) null else decoder.finish(lang)
         } catch (_: Exception) {
             failed = true
-            release()
+            release(reuse = false)
             main.post { if (!closed) onError("Речевая модель недоступна. Выберите другую в настройках диктовки") }
             null
         }
@@ -125,7 +122,7 @@ internal class LiveSpeech(
     }
 
     private fun recover() {
-        release()
+        release(reuse = false)
         if (fallback != null) {
             main.post { if (!closed) onFallback() }
         } else {
@@ -138,28 +135,23 @@ internal class LiveSpeech(
         if (closed || ending) return
         ending = true
         worker.execute {
-            val model = stream
-            if (model != null && !failed && !closed) {
-                runCatching { Engines.park(model, raw); stream = null }
-            }
-            release()
+            release(reuse = !failed)
             main.post { if (!closed && !failed) onDone() }
         }
     }
 
-    private fun release() {
-        batch?.close()
+    private fun release(reuse: Boolean) {
+        val model = batch ?: stream
         batch = null
-        val old = stream
         stream = null
         previous = ""
-        runCatching { old?.close() }
+        if (model != null) Engines.releaseSpeech(model, reuse)
     }
 
     override fun close() {
         if (closed) return
         closed = true
         batch?.cancel()
-        worker.execute { release() }
+        worker.execute { release(reuse = !failed) }
     }
 }

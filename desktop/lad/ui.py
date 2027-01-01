@@ -3,7 +3,7 @@ import sys
 from collections import deque
 
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import (QColor, QIcon, QKeySequence, QPainter,
+from PySide6.QtGui import (QColor, QKeySequence, QPainter,
                            QPalette, QShortcut)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QHBoxLayout,
                                QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
@@ -140,7 +140,6 @@ class Window(QWidget):
         super().__init__()
         self.setObjectName("home")
         self.setWindowTitle(f"{APP_NAME} · Диктовка")
-        self.setWindowIcon(QIcon(render(LOGO, 128)))
         self.resize(660, 564)
         self.setMinimumSize(562, 454)
         root = QVBoxLayout(self)
@@ -215,9 +214,21 @@ class Window(QWidget):
         self.keys = self.option(modes, "keys", "Экранная клавиатура",
                                 "Открыть плавающую клавиатуру со свайпом")
         root.addLayout(modes)
-        cleanup = row()
+        cleanup = row(spacing=22)
         self.fillers = self.option(cleanup, "filter", "Убирать слова-паразиты",
-                                   "Применять к русской речи только после завершения диктовки")
+                                   "Убирать запинки и лишние вводные слова в диктовке")
+        if sys.platform == "win32":
+            model = row(spacing=4)
+            self.model_button = QPushButton("Выбрать Qwen…")
+            self.model_button.setCursor(Qt.PointingHandCursor)
+            self.neural = Switch("Сокращать речь с Qwen")
+            self.neural.setToolTip("Сокращать готовые предложения во время диктовки. "
+                                   "Qwen загружается при первом вводе с клавиатуры или начале записи. "
+                                   "Работает при включённом удалении слов-паразитов.")
+            model.addWidget(self.model_button)
+            model.addStretch()
+            model.addWidget(self.neural)
+            cleanup.addLayout(model, 1)
         root.addLayout(cleanup)
         self.hint = label("", "hint")
         self.hint.setWordWrap(True)
@@ -270,6 +281,10 @@ class Window(QWidget):
         self.shortcut.setHidden(active)
         self.abort.setVisible(active)
         self.editor.setReadOnly(active)
+        self.fillers.setEnabled(not active)
+        if sys.platform == "win32":
+            self.model_button.setEnabled(not active)
+            self.neural.setEnabled(not active and self.fillers.isChecked())
         self.editor.setPlaceholderText("Слушаю…" if active else "Нажмите «Начать» и говорите…")
         self.meter.buffer.clear()
         self.meter.update()

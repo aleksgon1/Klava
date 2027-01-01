@@ -65,27 +65,35 @@ class Reviser {
     private val main=Handler(Looper.getMainLooper())
     @Volatile private var epoch=0
     private var running=false
-    fun cancel() { epoch++; if(running) Native.cancel(); running=false; main.removeCallbacksAndMessages(null) }
+    internal var editor:WarmEditor?=null
+    fun cancel() {
+        epoch++
+        if(running) editor?.interrupt() ?: Native.cancel()
+        running=false
+        main.removeCallbacksAndMessages(null)
+    }
     fun request(a:String,kind:String,send:(String?,String)->Unit) {
         cancel()
         if(a.isBlank() || a.length>1000){ send(null,"Выделите от 1 до 1 000 символов");return }
         val id=epoch
         running=true
         main.postDelayed({if(id==epoch){cancel();send(null,"Прошло 15 секунд. Сократите фразу или повторите.")}},15000)
-        Engines.worker.execute {
+        val warm=editor
+        fun generate(prompt:String)=warm?.generate(prompt,680) ?: Engines.generate(prompt)
+        (warm?.worker ?: Engines.worker).execute {
             if(epoch!=id)return@execute
             var note=""
             val v=runCatching {
                 val names=Store.names()
                 when(kind) {
                     "fix" -> if(Models.ready("qwen")){
-                        val raw=Engines.corrected(Engines.generate(Revision.prompt(a)),names)
+                        val raw=Engines.corrected(generate(Revision.prompt(a)),names)
                         if(!Revision.safe(a,raw,names)){note="Небезопасная или пустая правка отклонена";null} else raw
                     } else { note="Базовые правила · Qwen не установлен"; Revision.local(a,names) }
                     "emoji" -> {
                         val p=Store.predictor
                         val plan=EmojiPlan(a)
-                        val answer=if(Models.ready("qwen"))Engines.generate(plan.prompt()) else ""
+                        val answer=if(Models.ready("qwen"))generate(plan.prompt()) else ""
                         if(p==null)a else plan.apply(answer,p.emojis(""),p::emojiHint)
                     }
                     else -> Revision.caseOnly(a,kind,names)

@@ -18,12 +18,17 @@ class Session(QThread):
     opened = Signal()
     level = Signal(float)
     partial = Signal(str)
+    editor_status = Signal(str)
+    finalizing = Signal()
 
     def __init__(self, engine=None, audio=None):
         super().__init__()
         self.engine = engine
+        self.load_engine = None
         self.audio = audio
         self.text = self.error = ""
+        self.polish = self.cleaned = None
+        self._visible = ""
         self.stopping = Event()
         self.cancelled = False
         self.blocks = Queue(maxsize=200)  # at most 16 seconds, including model load
@@ -32,6 +37,8 @@ class Session(QThread):
     def stop(self, cancel=False):
         self.cancelled |= cancel
         self.stopping.set()
+        if cancel and self.polish:
+            self.polish.cancel()
 
     def _callback(self, data, frames, timing, status):
         if not self.stopping.is_set():
@@ -57,6 +64,8 @@ class Session(QThread):
                 self.error = "Сбой распознавания. Проверьте установку Клавдии и файлы модели."
                 self.engine = None
         finally:
+            if self.polish:
+                self.polish.close(interrupt=self.cancelled or bool(self.error))
             if self.engine is not None:
                 self.engine.reset()
             if self.cancelled:
@@ -71,7 +80,9 @@ class Session(QThread):
         with self.audio.InputStream(samplerate=rate, channels=1, dtype="float32",
                                     blocksize=round(rate * 0.08), callback=self._callback) as stream:
             self.opened.emit()
-            if self.engine is None:
+            if self.load_engine:
+                self.engine = self.load_engine()
+            elif self.engine is None:
                 from .engine import Engine
                 self.engine = Engine(STREAM)
             last_audio = monotonic()
@@ -83,6 +94,8 @@ class Session(QThread):
                 except Empty:
                     if not stream.active or monotonic() - last_audio > 5:
                         raise AudioError("Микрофон отключился. Проверьте подключение.")
+                    if self.polish:
+                        self._preview()
                     continue
                 last_audio = monotonic()
                 self.level.emit(min(1.0, float(np.sqrt(np.mean(samples ** 2))) * 10))
@@ -99,10 +112,23 @@ class Session(QThread):
         self.text = self.engine.finish()
         if self.overflow.is_set():
             raise AudioError("Пропуск звука. Проверьте результат в окне Клавдии.")
+        if self.polish and self.text and not self.cancelled:
+            self.finalizing.emit()
+            self.polish.start()
+            self.cleaned = self.polish.finish(self.text)
 
     def _accept(self, samples, convert):
         feed = convert.resample_chunk(samples) if convert else samples
-        text = self.engine.accept(feed)
-        if text != self.text:
-            self.text = text
+        self.text = self.engine.accept(feed)
+        # The background editor can already be warm from keyboard input.
+        if self.polish:
+            self.polish.start()
+        self._preview()
+
+    def _preview(self):
+        # Only this producer emits previews, so a late edit cannot replay
+        # an older partial over a longer hypothesis.
+        text = self.polish.preview(self.text) if self.polish else self.text
+        if text != self._visible:
+            self._visible = text
             self.partial.emit(text)

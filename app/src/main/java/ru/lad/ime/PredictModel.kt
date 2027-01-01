@@ -114,8 +114,13 @@ internal class PredictModel(input: InputStream) {
         private val extraIds: IntArray? = null, private val extraScores: FloatArray? = null,
         private val normalizer: Float = Float.NaN
     ) {
-        // Relative boosts, not absolute frequency, influence typo and swipe ranking.
-        fun lift(word: String): Float {
+        // A rare continuation can have a large relative lift even if the
+        // model assigns it little probability. For partial or ambiguous
+        // input, also reward likely continuations of the actual sentence.
+        fun relevance(word: String): Float = evidence(word, true)
+        fun lift(word: String): Float = evidence(word, false)
+
+        private fun evidence(word: String, calibrated: Boolean): Float {
             val id = ids[word] ?: return 0f
             if (!normalizer.isNaN()) {
                 val score = if (id < scores.size) scores[id] else {
@@ -123,7 +128,10 @@ internal class PredictModel(input: InputStream) {
                     if (slot < 0) return 0f
                     extraScores!![slot]
                 }
-                return (score - normalizer - priors[id]).coerceIn(-3f, 4f)
+                val logP = score - normalizer
+                val lift = (logP - priors[id]).coerceIn(-3f, 4f)
+                if (!calibrated) return lift
+                return .55f * lift + .72f * (logP + 6f).coerceAtLeast(0f)
             }
             if (id >= scores.size) return 0f
             val evidence = when (variant) {

@@ -9,7 +9,7 @@ from PyInstaller.utils.hooks import collect_delvewheel_libs_directory, collect_s
 sys.path.insert(0, SPECPATH)
 from lad import APP_NAME, EXECUTABLE, __version__
 from lad.assets import MODEL, PREDICT, STREAM, WORDS
-from package import license_files
+from package import license_files, llama_runtime
 
 root = Path(SPECPATH)
 datas = license_files()
@@ -75,7 +75,9 @@ exe = EXE(
     console=False, upx=False, version=win_version,
     icon=str(root / "build" / f"{EXECUTABLE}.ico") if sys.platform == "win32" else None,
 )
-coll = COLLECT(exe, a.binaries, a.datas, upx=False, name=EXECUTABLE)
+# The optional helper has its own DLL directory and runs in a separate process.
+# Keep its explicit file list out of dependency analysis for the main executable.
+coll = COLLECT(exe, a.binaries, a.datas, llama_runtime(), upx=False, name=EXECUTABLE)
 
 if sys.platform == "darwin":
     # PyInstaller applies an ad-hoc signature when no signing identity is provided.

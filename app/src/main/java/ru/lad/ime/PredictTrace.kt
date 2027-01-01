@@ -88,6 +88,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
         var frequency = 0
         var length = 0f
         var distinct = 0
+        var deviation = 0f
         var rough = Float.POSITIVE_INFINITY
         val x = FloatArray(N)
         val y = FloatArray(N)
@@ -99,6 +100,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
         val bx = c.x
         val by = c.y
         val dtw = warp(bx, by)
+        c.deviation = dtw
         val x0 = ax[0] - bx[0]
         val y0 = ay[0] - by[0]
         val x1 = ax.last() - bx.last()
@@ -175,7 +177,8 @@ internal class PredictTrace(private val db: PredictLexicon) {
         if (total < .25f || total > 3.8f + 1.9f * length || length > 3.8f + 1.65f * total) return
         val endpoints = sq(tx[0] - ax[0], ty[0] - ay[0]) + sq(tx[last] - ax.last(), ty[last] - ay.last())
         if (endpoints > 4f) return
-        var rough = 2.56f * endpoints - (if (weight > 0) 2.5f else 0f)
+        val prior = if (frequency == 0) (db.popularity(word) - 6f).coerceAtLeast(0f) else 0f
+        var rough = 2.56f * endpoints - .24f * prior - (if (weight >= 2) 2.5f else 0f)
         var k = 0
         for (i in 3..27 step 3) {
             val t = total * i / (N - 1)
@@ -311,8 +314,13 @@ internal class PredictTrace(private val db: PredictLexicon) {
             val item = if (i < mainSize) frequent[i] else extended[i - mainSize]
             val shape = geometry(item, length)
             if (!shape.isFinite()) continue
-            val freq = if (item.frequency > 0) item.frequency else db.frequency(item.shown.lowercase())
-            val personalLift = if (item.weight > 0) 2.4f + ln(1f + item.weight.coerceAtMost(100)) else 0f
+            val word = item.shown.lowercase()
+            val prior = if (item.frequency > 0) ln(1f + item.frequency) else db.popularity(word)
+            val personalLift = when {
+                item.weight >= 2 -> 3.8f + ln(1f + item.weight.coerceAtMost(100))
+                item.weight == 1 -> .55f
+                else -> 0f
+            }
             // Generated paradigms have far more near-identical paths than the core.
             val penalty = when {
                 item.frequency == 0 -> 0f
@@ -321,7 +329,10 @@ internal class PredictTrace(private val db: PredictLexicon) {
                 item.frequency < 500 -> 1.2f
                 else -> .4f
             }
-            val score = shape + .24f * ln(1f + freq) + .20f * context(item.shown.lowercase()) +
+            // Let clear paths preserve rare words. When the gesture is
+            // noisy, give everyday words more weight among similar paths.
+            val uncertainty = ((item.deviation - .15f) * 2f).coerceIn(0f, 1f)
+            val score = shape + (.44f + .27f * uncertainty) * (prior - 7f) + .62f * context(word) +
                 personalLift - penalty
             if (top.size == 3 && score <= top.last().second) continue
             val existing = top.indexOfFirst { it.first.equals(item.shown, ignoreCase = true) }

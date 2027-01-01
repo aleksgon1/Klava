@@ -1,5 +1,10 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#006D66" android:pathData="M24,4 H84 Q104,4 104,24 V84 Q104,104 84,104 H24 Q4,104 4,84 V24 Q4,4 24,4Z"/>
-    <path android:fillColor="#E9FFFA" android:pathData="M23,35h16v13h-16zM46,35h16v13h-16zM69,35h16v13h-16zM23,55h16v13h-16zM46,55h39v13h-39z"/>
-    <path android:fillColor="#9EEB88" android:pathData="M35,76h38v5h-38z"/>
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <vector android:width="72dp" android:height="72dp"
+            android:viewportWidth="128" android:viewportHeight="128">
+            <path android:fillColor="@color/klavdia_tile"
+                android:pathData="M40 0 H88 C102 0 109 1.4 115.1 5.5 C118.1 7.5 120.5 9.9 122.5 12.9 C126.6 19 128 26 128 40 V88 C128 102 126.6 109 122.5 115.1 C120.5 118.1 118.1 120.5 115.1 122.5 C109 126.6 102 128 88 128 H40 C26 128 19 126.6 12.9 122.5 C9.9 120.5 7.5 118.1 5.5 115.1 C1.4 109 0 102 0 88 V40 C0 26 1.4 19 5.5 12.9 C7.5 9.9 9.9 7.5 12.9 5.5 C19 1.4 26 0 40 0 Z"/>
+        </vector>
+    </item>
+    <item android:drawable="@drawable/ic_lad_mark"/>
+</layer-list>

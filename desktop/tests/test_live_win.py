@@ -3,6 +3,8 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -123,6 +125,52 @@ class LiveInputTests(unittest.TestCase):
         self.assertEqual(self.sent, ["Прив", "ет", "!"])
         self.assertEqual(self.document, "До Привет! после")
         self.assertEqual(self.ctrl.window.editor.toPlainText(), "")
+
+    @unittest.skipUnless(os.getenv("KLAVDIA_QWEN_TEST_MODEL"), "Requires local Qwen")
+    def test_real_editor_updates_owned_external_range_during_silence_then_finishes(self):
+        import numpy as np
+        from lad.audio import Session
+        first = "Собственно говоря, я не могу в 15:30."
+
+        class Audio:
+            active = True
+            def query_devices(self, kind):
+                return {"default_samplerate": 16000}
+            def InputStream(self, **options):
+                self.callback = options["callback"]
+                return self
+            def __enter__(self):
+                self.callback(np.zeros((1280, 1), np.float32), 1280, None, False)
+                return self
+            def __exit__(self, *exc):
+                self.active = False
+
+        audio = Audio()
+        def wait(check):
+            limit = monotonic() + 20
+            while not check() and monotonic() < limit:
+                if audio.active and hasattr(audio, "callback"):
+                    audio.callback(np.zeros((1280, 1), np.float32), 1280, None, False)
+                self.app.processEvents()
+                sleep(.06)
+            self.assertTrue(check(), (self.document, self.ctrl.window.hint.text()))
+
+        fake = SimpleNamespace(accept=lambda _: first + " Я как бы хотел",
+                               finish=lambda: first + " Я как бы хотел уточнить",
+                               reset=lambda: None)
+        self.ctrl.model_path = Path(os.environ["KLAVDIA_QWEN_TEST_MODEL"])
+        self.ctrl.refresh_model()
+        self.ctrl.session_factory = lambda engine: Session(audio=audio)
+        with patch("lad.warm.Engine", return_value=fake):
+            self.ctrl.start(self.field)
+            wait(lambda: self.document == "До Я не могу в 15:30. Я как бы хотел после")
+            self.ctrl.stop()
+            wait(lambda: self.ctrl.session is None)
+        self.assertFalse(audio.active)
+        self.assertEqual(self.document, "До Я не могу в 15:30. Я хотел уточнить после")
+        self.assertEqual(self.ctrl.window.editor.toPlainText(), "")
+        self.assertIsNone(self.ctrl.models._speech)
+        self.assertIsNone(self.ctrl.models._editor)
 
     def test_revision_cleanup_and_cancel_only_touch_our_range(self):
         self.ctrl.start(self.field)

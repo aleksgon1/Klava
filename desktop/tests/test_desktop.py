@@ -1,5 +1,6 @@
 """Controller and real audio-thread regression tests. No live input devices."""
 import os
+import sys
 import tempfile
 import unittest
 import wave
@@ -95,6 +96,45 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(title.toolTip(), f"Клавдия {__version__}")
         self.w.keys.setChecked(True)
         self.assertEqual(self.ctrl.keyboard.windowTitle(), "Клавдия · Клавиатура")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows keyboard warm-up")
+    def test_visible_keys_speech_first_editor_after_input_clear_on_hide(self):
+        with patch.object(self.ctrl, "models") as pool, \
+                patch("lad.controller.runtime_dir", return_value=Path.cwd()), \
+                patch.object(self.ctrl, "valid_size", return_value=True):
+            self.ctrl.refresh_model()
+            self.w.keys.setChecked(True)
+            self.app.processEvents()
+            pool.prepare_speech.assert_called_once_with()
+            pool.prepare_editor.assert_not_called()
+            self.w.editor.insertPlainText("К")
+            self.app.processEvents()
+            pool.prepare_editor.assert_called_with(self.ctrl.model_path)
+            pool.clear.assert_not_called()
+            self.w.keys.setChecked(False)
+            self.app.processEvents()
+            pool.clear.assert_called_once_with()
+            pool.prepare_editor.reset_mock()
+            self.w.editor.insertPlainText("л")
+            pool.prepare_editor.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows local file selection")
+    def test_optional_model_preference_and_switch(self):
+        with patch("lad.controller.QFileDialog.getOpenFileName", return_value=(self.path, "")), \
+                patch("lad.controller.runtime_dir", return_value=Path.cwd()):
+            self.ctrl.choose_model()
+            self.assertFalse(self.ctrl.settings.contains("qwen_model"))
+            with patch.object(self.ctrl, "valid_size", return_value=True):
+                self.ctrl.choose_model()
+                self.assertTrue(self.w.neural.isChecked())
+                self.w.fillers.click()
+                self.assertFalse(self.w.neural.isEnabled())
+                self.w.fillers.click()
+                self.assertTrue(self.w.neural.isChecked())
+                self.w.neural.click()
+                self.ctrl.refresh_model()
+                self.assertFalse(self.w.neural.isChecked())
+                self.assertEqual(self.ctrl.settings.value("qwen_model"), str(Path(self.path)))
 
     def test_default_and_opt_in(self):
         self.assertFalse(self.w.keys.isChecked())

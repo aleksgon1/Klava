@@ -21,6 +21,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.inspector.WindowInspector
 import android.widget.EditText
@@ -178,6 +179,53 @@ class UiSmokeTest {
         await("language switch") { space(view)?.takeIf { it != initial } }
     }
 
+    @Test fun keyboardWarmsSpeechThenEditorAndReleasesBothOnHide() = withKeyboard { activity, field, _, view ->
+        assumeTrue(Models.ready("qwen") && Store.bool("neuralCleanup") && Store.bool("streaming"))
+        val ime = view.context as LadIme
+        val reviser = LadIme::class.java.getDeclaredField("revise").apply { isAccessible = true }.get(ime) as Reviser
+        val idle = Engines::class.java.getDeclaredField("idle").apply { isAccessible = true }
+        val speech = await("GigaAM loaded before typing") {
+            (idle.get(Engines) as? SpeechLink)?.takeIf { it.alive }
+        }
+        assertNull(main { reviser.editor })
+        val key = await("letter") { key(view) { it.equals("к", true) || it.equals("k", true) } }
+        main { touch(view, key) }
+        val warm = await("Qwen loaded after first letter") { reviser.editor?.takeIf { it.ready } }
+        assertEquals(1, main { field.text.length })
+        assertSame(speech, idle.get(Engines))
+
+        val confirmed = mutableListOf<String>()
+        var preview = ""
+        var done = false
+        val cleanup = main {
+            LiveCleanup(warm, true, { text, final ->
+                if (final) confirmed.add(text) else preview = text
+            }, {}, { done = true }).apply {
+                start()
+                input("Собственно говоря, я не могу в 15:30. Потом", false)
+            }
+        }
+        try {
+            await("correction while speaking") { true.takeIf { preview == "Я не могу в 15:30. Потом" } }
+            main {
+                assertTrue(confirmed.isEmpty())
+                cleanup.input("Собственно говоря, я не могу в 15:30. Потом зайду", true)
+                cleanup.finish()
+            }
+            await("last unfinished sentence on stop") { true.takeIf { done } }
+            assertEquals(listOf("Я не могу в 15:30.", "Потом зайду"), confirmed)
+        } finally {
+            main { cleanup.close() }
+        }
+        main { activity.window.insetsController?.hide(WindowInsets.Type.ime()) }
+        await("both models released") {
+            true.takeIf { reviser.editor == null && warm.worker.isTerminated && !speech.alive }
+        }
+        instrumentation.sendStatus(2, Bundle().apply {
+            putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\nKLAVDIA_IME_WARMUP_OK partial=true final=true released=true\n")
+        })
+    }
+
     @Test fun tapsInBothLanguagesReachTheSameEditorExactlyOnce() = withKeyboard { _, field, _, view ->
         val initial = await("language") { space(view) }
         val russian = initial.endsWith("русский")
@@ -267,6 +315,67 @@ class UiSmokeTest {
             }
             val result = await("both strokes") { field.text.toString().takeIf { ' ' in it } }
             assertEquals("доброе утро", result.lowercase())
+        } finally {
+            if (main { space(view) } != initial) switchLanguage(view)
+        }
+    }
+
+    @Test fun searchWithNoSuggestionsAcceptsStrokesWithoutLearning() = withKeyboard { activity, first, search, view ->
+        main {
+            search.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            search.imeOptions = EditorInfo.IME_ACTION_SEARCH
+            search.setText("старый запрос")
+        }
+        focus(activity, search)
+        await("search editor") { key(view) { it == "Поиск" } }
+        val initial = await("language") { space(view) }
+        try {
+            if (!initial.endsWith("русский")) switchLanguage(view)
+            await("loaded predictor") { Store.predictor }
+            val personal = Store.personal(true, "normal")
+            main { search.selectAll() }
+            instrumentation.waitForIdleSync()
+            main {
+                drawWord(view, "доброе")
+                drawWord(view, "утро")
+            }
+            await("search phrase") { search.text.toString().takeIf { it.equals("доброе утро", true) } }
+            main {
+                assertTrue(first.text.isEmpty())
+                assertFalse(view.rootView.tree().any {
+                    val hint = it.contentDescription?.toString().orEmpty()
+                    it.isShown && (hint.startsWith("Заменить ") || hint.startsWith("Следующее слово "))
+                })
+            }
+            assertEquals(personal, Store.personal(true, "normal"))
+        } finally {
+            if (main { space(view) } != initial) switchLanguage(view)
+        }
+    }
+
+    @Test fun fastSpaceKeepsCorrectionAndUndoInOrder() = withKeyboard { _, field, _, view ->
+        val initial = await("language") { space(view) }
+        try {
+            if (!initial.endsWith("русский")) switchLanguage(view)
+            await("loaded predictor") { Store.predictor }
+            fun tap(label: String) = touch(view, requireNotNull(key(view) { it.equals(label, true) }))
+            // Both the separator and next letter arrive before a main-thread result can run.
+            main {
+                "прмвнт".forEach { tap(it.toString()) }
+                tap("Пробел, русский")
+                tap("м")
+            }
+            val result = await("corrected phrase") { field.text.toString().takeIf { it.length >= 8 } }
+            assertEquals("привет м", result.lowercase())
+            main { field.text.clear() }
+            instrumentation.waitForIdleSync()
+            main {
+                "првиет".forEach { tap(it.toString()) }
+                tap("Пробел, русский")
+                tap("Удалить слева")
+            }
+            await("undo in input order") { field.text.toString().takeIf { it.equals("првиет ", true) } }
         } finally {
             if (main { space(view) } != initial) switchLanguage(view)
         }

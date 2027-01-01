@@ -1,0 +1,4 @@
+<!-- A 72 dp face within Android's 108 dp adaptive layer. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_lad_mark"
+    android:inset="16.66667%"/>

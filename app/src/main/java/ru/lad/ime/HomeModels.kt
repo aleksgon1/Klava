@@ -96,8 +96,8 @@ internal fun Home.models() {
             .joinToString { if (it == "whisper") "Whisper" else "GigaAM v4 CTC" }
         addView(label("Потоковая GigaAM v4 встроена. Можно сразу диктовать по-русски и по-английски.", 15, muted), params(7))
         if (speech.isNotEmpty()) addView(label("Для ввода по фразам также доступны $speech.", 15, muted), params(4))
-        addView(label(if (ready("qwen")) "Qwen готов к проверке фраз."
-            else "Для нейросетевой правки нужен файл Qwen.", 15, muted), params(4))
+        addView(label(if (ready("qwen")) "Qwen готов к сокращению диктовки и проверке фраз."
+            else "Для сокращения диктовки и правки добавьте Qwen3-1.7B-Q4_K_M.gguf.", 15, muted), params(4))
         if (missing.isNotEmpty()) addView(label("До полного комплекта ещё ${size(missing.sumOf { it.size })}.", 14, muted), params(6))
         if (state.busy) addView(ProgressBar(this@models, null, android.R.attr.progressBarStyleHorizontal)
             .apply { isIndeterminate = true }, params(12))

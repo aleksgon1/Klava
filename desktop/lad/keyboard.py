@@ -31,6 +31,7 @@ _ICONS = {
 
 
 class Keyboard(QWidget):
+    visibility = Signal(bool)
     typed = Signal(str)
     special = Signal(str)
     dismissed = Signal()
@@ -124,8 +125,13 @@ class Keyboard(QWidget):
         self._candidates.clear()
         self._reset_message()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.visibility.emit(True)
+
     def hideEvent(self, event):
         self.clear_candidates()
+        self.visibility.emit(False)
         super().hideEvent(event)
 
     def closeEvent(self, event):

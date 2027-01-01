@@ -3,11 +3,11 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, QSettings, QStandardPaths, QTimer
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from lad import APP_NAME, __version__
-from lad.art import LOGO, render
+from lad.art import application_icon
 from lad.controller import Controller
 from lad.ui import SHEET
 
@@ -46,9 +46,25 @@ def smoke(app, folder):
     app.processEvents()
     if not ctrl.keyboard.isVisible() or not ctrl.popup.isVisible():
         raise RuntimeError("Overlay not available")
-    model = Engine(STREAM)
+    model = ctrl.models.speech() if ctrl.models else Engine(STREAM)
     model.accept(np.zeros(16000, dtype=np.float32))
     model.finish()
+    model.reset()
+    if ctrl.models and ctrl.model_path.is_file():
+        from lad.polish import Polish
+        if not ctrl.window.neural.isChecked():
+            raise RuntimeError("Local Qwen or CPU runtime unavailable")
+        ctrl.window.editor.insertPlainText("К")
+        pipeline = Polish(ctrl.models.editor(ctrl.model_path), lambda _: None, timeout=30)
+        try:
+            pipeline.start()
+            phrase = "Собственно говоря, я не могу в 15:30."
+            pipeline.preview(phrase)
+            if pipeline.finish(phrase) != "Я не могу в 15:30." or pipeline.failed:
+                raise RuntimeError("Offline Qwen verification failed")
+        finally:
+            pipeline.close()
+        ctrl.window.keys.setChecked(False)
     QTimer.singleShot(0, app.quit)
     return app.exec()
 
@@ -81,7 +97,7 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
     app.setApplicationVersion(__version__)
-    app.setWindowIcon(QIcon(render(LOGO, 128)))
+    app.setWindowIcon(application_icon())
     if sys.platform == "win32":
         app.setFont(QFont("Segoe UI", 10))
     app.setStyleSheet(SHEET)

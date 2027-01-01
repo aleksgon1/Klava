@@ -26,9 +26,11 @@ object Native {
         }
     }
 
-    fun generate(path: String, prompt: String, maxTokens: Int): String {
+    fun generate(path: String, prompt: String, maxTokens: Int, active: () -> Boolean = { true }): String {
         if (prompt.isBlank() || prompt.length > 8192 || maxTokens <= 0) return ""
         return runModel { id ->
+            // Cancellation may have raced with this job before runModel read its generation.
+            if (!active()) return@runModel null
             if (hasWhisper) wFree()
             if (!hasLlama) {
                 System.loadLibrary("lad_llama")

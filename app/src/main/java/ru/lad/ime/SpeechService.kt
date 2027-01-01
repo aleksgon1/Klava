@@ -37,6 +37,8 @@ class SpeechService : Service() {
                 "giga", "whisper" -> {
                     check(Models.ready(engine))
                     phrase = FloatArray(SpeechSegments.RATE * 15)
+                    // Whisper's JNI opens weights only with a real utterance. Never fake speech.
+                    if (engine == "giga") Engines.loadGiga()
                 }
                 else -> error("Unknown speech model")
             }
@@ -98,7 +100,7 @@ class SpeechService : Service() {
 }
 
 /** Called exclusively on Engines.worker. Never block Android's main thread on binding or inference. */
-internal class SpeechLink(context: Context, model: String, raw: Boolean) : AutoCloseable {
+internal class SpeechLink(context: Context, val model: String, val raw: Boolean) : AutoCloseable {
     private val app = context.applicationContext
     private val ready = CountDownLatch(1)
     @Volatile private var binder: IBinder? = null
