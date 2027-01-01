@@ -8,11 +8,11 @@
 
 ## Установка
 
-В [релизах Klava](https://github.com/aleksgon1/Klava/releases) выберите настольную версию и распакуйте архив целиком. Рядом с архивами публикуются контрольные суммы SHA-256. Распознавание и словари уже внутри. Для сокращения диктовки на Windows дополнительно скачайте [Qwen3, 1,1 ГБ](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.3.7/Qwen3-1.7B-Q4_K_M.gguf).
+В [релизах Klava](https://github.com/aleksgon1/Klava/releases) выберите настольную версию и распакуйте архив целиком. Рядом с архивами публикуются контрольные суммы SHA-256. Распознавание и словари уже внутри. Для сокращения диктовки на Windows дополнительно скачайте [Qwen3, 1,1 ГБ](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.3.8/Qwen3-1.7B-Q4_K_M.gguf).
 
 | Система | Архив | Запуск |
 | --- | --- | --- |
-| Windows 10/11 x64 | [Klavdia-0.3.7-Windows-x64.zip](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.3.7/Klavdia-0.3.7-Windows-x64.zip) | Откройте папку Klavdia и запустите Klavdia.exe |
+| Windows 10/11 x64 | [Klavdia-0.3.8-Windows-x64.zip](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.3.8/Klavdia-0.3.8-Windows-x64.zip) | Откройте папку Klavdia и запустите Klavdia.exe |
 | macOS 14+ на Apple Silicon | [Klavdia-0.3.4-macOS-arm64.zip](https://github.com/aleksgon1/Klava/releases/download/v0.3.4/Klavdia-0.3.4-macOS-arm64.zip) | Перенесите Klavdia.app в «Программы» и откройте его |
 | Linux x64, сборка на Ubuntu 24.04 | [Klavdia-0.3.4-Linux-x64.tar.gz](https://github.com/aleksgon1/Klava/releases/download/v0.3.4/Klavdia-0.3.4-Linux-x64.tar.gz) | После распаковки выполните `./Klavdia/Klavdia` |
 
@@ -28,7 +28,11 @@ sudo apt install libportaudio2 libopengl0 libegl1 libxkbcommon-x11-0 libxcb-curs
 
 ## Как диктовать
 
-### Windows 0.3.7
+### Windows 0.3.8
+
+**Исправлять оговорки** работает вместе с «Убирать слова-паразиты» и «Сокращать с Qwen». Файл модели от 0.3.7 подходит. Для фразы «Встреча во вторник, ой, в среду, в три, нет, в четыре часа дня» та же Qwen за один запрос проверяет предложенное сокращение до «Встреча в среду, в 16:00». Функция рассчитана на явную замену дня, даты, времени или количества с единицами в русской речи.
+
+После остановки диктовки на панели «Оговорки» можно выбрать день и время независимо. «Как сказано» возвращает фразу до исправления оговорок с сохранением обычной очистки. Крестик оставляет текущий вариант. Через 30 секунд бездействия панель закрывается сама. Используйте её до переноса курсора или ручного редактирования. Если приложение не позволяет проверить вставленный фрагмент, Клавдия пропускает его замену.
 
 Для необязательной нейросетевой правки нажмите «Выбрать Qwen…» и укажите локальный файл `Qwen3-1.7B-Q4_K_M.gguf` размером 1,1 ГБ. Либо положите этот файл в каталог `models` рядом с `Klavdia.exe` до первого запуска. Приложение запоминает выбранный путь и проверяет файл при загрузке. Чтобы сменить файл, нажмите на название модели. Для работы нужны оба переключателя очистки. В архиве модели Qwen нет.
 

@@ -13,6 +13,7 @@ from .fillers import clean_dictation
 from .keyboard import Keyboard
 from .polish import Polish
 from .qwen import MODEL_NAME, MODEL_SIZE, runtime_dir
+from .review import RepairReview
 from .warm import WarmModels
 from .targets import create_backend
 from .ui import Bubble, COMBO, Window
@@ -89,8 +90,12 @@ class Controller(QObject):
         w.fillers.setChecked(self.settings.value("remove_fillers", True, bool))
         w.fillers.toggled.connect(lambda enabled: self.settings.setValue("remove_fillers", enabled))
         self.model_path = None
+        self.review = None
         self.models = WarmModels() if sys.platform == "win32" else None
         if sys.platform == "win32":
+            self.review = RepairReview()
+            w.repairs.setChecked(self.settings.value("fix_repairs", True, bool))
+            w.repairs.toggled.connect(self.repair_mode)
             folder = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
             configured = self.settings.value("qwen_model", "", str)
             self.model_path = Path(configured) if configured else folder / "models" / MODEL_NAME
@@ -142,13 +147,20 @@ class Controller(QObject):
         previous = w.neural.blockSignals(True)
         w.neural.setChecked(enabled and self.settings.value("neural_cleanup", True, bool))
         w.neural.blockSignals(previous)
+        w.repairs.setEnabled(w.neural.isChecked() and self.session is None)
         if not w.neural.isChecked() and self.session is None:
             self.models.release_editor()
         w.model_button.setText("Сокращать с Qwen" if ready else "Выбрать Qwen…")
         w.model_button.setToolTip(f"Заменить модель · {self.model_path}" if ready
                                   else f"Выберите локальный файл {MODEL_NAME}")
 
+    def repair_mode(self, enabled):
+        self.settings.setValue("fix_repairs", enabled)
+        if not enabled:
+            self.review.dismiss()
+
     def neural_mode(self, enabled):
+        self.window.repairs.setEnabled(enabled and self.session is None)
         self.settings.setValue("neural_cleanup", enabled)
         if not enabled:
             self.models.release_editor()
@@ -300,10 +312,15 @@ class Controller(QObject):
                     elif not self.stopping:
                         self.popup.update_text(f"Слушаю · {w.timer.text()}")
             return
+        if self.review and self.review.isVisible():
+            if self.review.underMouse():
+                self.review.timeout.start()
+            if self.ticks % 6 == 0 and not self.review.valid():
+                self.review.dismiss()
         if w.mic.isChecked() and self.backend.clicked() and not self.popup.pointer_down:
             point = QCursor.pos()
             if not any(widget and widget.isVisible() and widget.frameGeometry().contains(point)
-                       for widget in (self.popup, self.keyboard)):
+                       for widget in (self.popup, self.keyboard, self.review)):
                 self.hide_popup()
                 self.delay.start()
         if self.ticks % 9 == 0:
@@ -359,6 +376,8 @@ class Controller(QObject):
     def start(self, target=None):
         if self.session:
             return
+        if self.review:
+            self.review.dismiss()
         self.delay.stop()
         self.hide_popup()
         w = self.window
@@ -392,7 +411,8 @@ class Controller(QObject):
             session.load_engine = self.models.speech
         if (self.model_path and w.neural.isChecked() and w.fillers.isChecked()
                 and (not self.live or self.live.editable) and isinstance(session, Session)):
-            session.polish = Polish(self.models.editor(self.model_path), session.editor_status.emit)
+            session.polish = Polish(self.models.editor(self.model_path), session.editor_status.emit,
+                                    repairs=w.repairs.isChecked())
             session.editor_status.connect(self.editor_status)
             session.finalizing.connect(self.finalizing)
         session.opened.connect(self.opened)
@@ -455,6 +475,8 @@ class Controller(QObject):
             self.session.stop(cancel)
 
     def cancel(self):
+        if self.review:
+            self.review.dismiss()
         self.stop(True)
 
     def finish_live(self, task, text):
@@ -477,7 +499,7 @@ class Controller(QObject):
                 if not live.editable and not text.startswith(live.text):
                     text = task.text
                 live.update(text)
-                return
+                return True
             except (RuntimeError, OSError, ValueError) as exc:
                 message = str(exc)
         # Don't activate our window over a document the user switched to.
@@ -486,6 +508,29 @@ class Controller(QObject):
             self.window.editor.appendPlainText(text)
             message += " Копия диктовки доступна в Клавдии."
         self.notify(message)
+
+    def offer_repairs(self, source, changes):
+        if self.live:
+            target, live = self.target, self.live
+            def valid():
+                return self.backend.same_target(target)
+            # WindowsLive.update checks the exact dictated range before selecting it.
+            self.review.present(source, changes, target, self.popup.pos(), valid, live.update)
+        elif self.draft:
+            draft = self.draft
+            editor = draft.editor
+            revision = editor.document().revision()
+            def valid():
+                cursor = editor.textCursor()
+                return (self.window.isVisible() and self.window.isActiveWindow()
+                        and editor.document().revision() == revision
+                        and not cursor.hasSelection() and cursor.position() == draft.end)
+            def write(text):
+                nonlocal revision
+                draft.update(text)
+                revision = editor.document().revision()
+            point = editor.viewport().mapToGlobal(editor.cursorRect().bottomRight())
+            self.review.present(source, changes, None, point, valid, write)
 
     def finished(self):
         task = self.session
@@ -512,8 +557,12 @@ class Controller(QObject):
             text = getattr(task, "cleaned", None) or clean_dictation(text) or text
             if getattr(task, "polish", None) and task.polish.failed:
                 w.hint.setText("Qwen недоступен. Для оставшихся фраз применена обычная очистка.")
+        review = getattr(getattr(task, "polish", None), "review", None)
+        if task.cancelled or task.error or self.live_error:
+            review = None
         if self.live:
-            self.finish_live(task, text)
+            if self.finish_live(task, text) and review:
+                self.offer_repairs(*review)
         elif task.cancelled or not text:
             if self.draft:
                 self.draft.cancel()
@@ -532,6 +581,8 @@ class Controller(QObject):
                 w.hint.setText(task.error or "Не удалось подтвердить вставку. Текст оставлен здесь.")
         else:
             self.draft.update(text)
+            if review:
+                self.offer_repairs(*review)
             if task.error:
                 w.hint.setText(task.error)
         was_live = self.live is not None
@@ -551,6 +602,8 @@ class Controller(QObject):
             self.app.quit()
 
     def shutdown(self):
+        if self.review:
+            self.review.dismiss()
         if self.session:
             self.session.stop(True)
             self.session.wait()

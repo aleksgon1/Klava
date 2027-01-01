@@ -4,16 +4,19 @@ from time import monotonic
 
 from .concise import revise, spans
 from .fillers import clean_dictation
+from .repairs import Repair, render
 
 
 class Polish:
     """Keep only the latest ASR hypothesis. Match replies to exact sentences."""
 
-    def __init__(self, editor, status, timeout=12.0):
+    def __init__(self, editor, status, timeout=12.0, *, repairs=False):
         self.editor, self.status, self.timeout = editor, status, timeout
         self.cv = Condition()
         self.closed = self.failed = self.final = False
         self.answers = {}
+        self.repairs = repairs
+        self.review = None
         self.parts = []
         self.source = ""
         self.thread = None
@@ -41,10 +44,11 @@ class Polish:
                     if self.closed:
                         break
                     sentence = self._pending()
-                reply = revise(sentence, self._generate)
+                approved = []
+                reply = revise(sentence, self._generate, approved if self.repairs else None)
                 with self.cv:
                     if not self.closed and any(s == sentence for _, _, s in self.parts):
-                        self.answers[sentence] = reply or sentence
+                        self.answers[sentence] = (reply or sentence, approved)
                     self.cv.notify_all()
         except Exception:
             with self.cv:
@@ -66,23 +70,31 @@ class Polish:
             return
         if raw != self.source or final != self.final:
             self.source, self.final = raw, final
-            self.parts = [(a, b, raw[a:b]) for a, b in spans(raw, final)]
+            self.parts = [(a, b, raw[a:b]) for a, b in spans(raw, final, self.repairs)]
             active = {s for _, _, s in self.parts}
             self.answers = {s: v for s, v in self.answers.items() if s in active}
             self.cv.notify_all()
 
     def _view(self, fallback=False):
         result = []
-        start = 0
+        start = offset = 0
+        changes = []
         for a, b, sentence in self.parts:
             result.append(self.source[start:a])
-            answer = self.answers.get(sentence)
+            offset += a - start
+            answer, edits = self.answers.get(sentence, (None, ()))
             if not answer and fallback:
                 answer = clean_dictation(sentence)
-            result.append(answer or sentence)
+            changes.extend(Repair(c.start + offset, c.end + offset, c.before, c.after) for c in edits)
+            answer = answer or sentence
+            result.append(answer)
+            offset += len(answer)
             start = b
         result.append(self.source[start:])
-        return "".join(result)
+        source = "".join(result)
+        if changes and self.final:
+            self.review = (source, changes)
+        return render(source, changes, set()) if changes else source
 
     def preview(self, raw):
         with self.cv:
@@ -118,4 +130,5 @@ class Polish:
             self.editor.cancel()
 
     def cancel(self):
+        self.review = None
         self.close(interrupt=True)

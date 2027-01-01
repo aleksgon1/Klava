@@ -126,6 +126,35 @@ class LiveInputTests(unittest.TestCase):
         self.assertEqual(self.document, "До Привет! после")
         self.assertEqual(self.ctrl.window.editor.toPlainText(), "")
 
+    def test_voice_choices_stay_in_the_verified_external_range(self):
+        from lad.repairs import find_repairs, render
+        source = "Встретимся во вторник, ой, в среду, в 3. Нет, в 4 часа дня."
+        changes = find_repairs(source)
+        self.ctrl.candidate = self.field
+        self.ctrl.bubble_clicked()
+        rec = self.ctrl.session
+        rec.say(source)
+        rec.cleaned = render(source, changes, set())
+        rec.polish = SimpleNamespace(failed=False, review=(source, changes))
+        self.ctrl.bubble_clicked()
+        panel = self.ctrl.review
+        self.assertTrue(panel.isVisible())
+        self.assertEqual(self.document, "До Встретимся в среду, в 16:00. после")
+        panel.rows[0][0].click()
+        self.assertEqual(self.document, "До Встретимся во вторник, в 16:00. после")
+        panel.rows[1][0].click()
+        self.assertEqual(self.document, "До Встретимся во вторник, в 15:00. после")
+        panel.original.click()
+        self.assertEqual(self.document, "До " + source + " после")
+        panel.rows[0][2].click()
+        self.assertEqual(self.document, "До Встретимся в среду, в 15:00. после")
+        self.selection = (1, 1)
+        panel.rows[1][2].click()
+        self.assertFalse(panel.isVisible())
+        self.assertEqual(self.document, "До Встретимся в среду, в 15:00. после")
+        self.assertEqual(self.selection, (1, 1))
+        self.assertEqual(self.ctrl.window.editor.toPlainText(), "")
+
     @unittest.skipUnless(os.getenv("KLAVDIA_QWEN_TEST_MODEL"), "Requires local Qwen")
     def test_real_editor_updates_owned_external_range_during_silence_then_finishes(self):
         import numpy as np

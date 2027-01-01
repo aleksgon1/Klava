@@ -8,11 +8,12 @@ internal class LiveCleanup(
     private val editor: WarmEditor, spaces: Boolean,
     private val onText: (String, Boolean) -> Unit,
     private val onStatus: (String) -> Unit,
-    private val onDone: () -> Unit
+    private val onDone: () -> Unit,
+    private val onApproved: ((String, List<Repair>) -> Unit)? = null
 ) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = editor.worker
-    private val buffer = SentenceBuffer(spaces)
+    private val buffer = SentenceBuffer(spaces, onApproved != null)
     @Volatile private var closed = false
     private var started = false
     private var busy = false
@@ -60,7 +61,9 @@ internal class LiveCleanup(
 
     private fun pump() {
         val step = buffer.step(ending, fallback)
-        if (step.commit.isNotEmpty()) onText(step.commit, true)
+        if (step.commit.isNotEmpty()) {
+            if (onApproved != null) onApproved(step.commit, step.changes) else onText(step.commit, true)
+        }
         if (closed) return
         if (ending && step.request == null) {
             onDone()
@@ -72,13 +75,14 @@ internal class LiveCleanup(
         busy = true
         worker.execute {
             if (closed) return@execute
+            val approved = mutableListOf<Repair>()
             val result = runCatching {
-                Concise.revise(source, editor::generate)
-            }.getOrElse { Fillers.clean(source) }
+                Concise.revise(source, if (onApproved != null) approved else null, editor::generate)
+            }.getOrElse { approved.clear(); Fillers.clean(source) }
             main.post {
                 if (!closed) {
                     busy = false
-                    buffer.answer(source, result)
+                    buffer.answer(source, result, approved)
                     pump()
                 }
             }

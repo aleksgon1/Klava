@@ -89,7 +89,7 @@ class Switch(QCheckBox):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        on = self.isChecked()
+        on = self.isChecked() and self.isEnabled()
         p.setPen(QColor("#f4f7ff") if self.hasFocus() else Qt.NoPen)
         p.setBrush(QColor(MINT if on else "#3c4a60"))
         p.drawRoundedRect(QRectF(1, 1, 38, 22), 11, 11)
@@ -230,6 +230,12 @@ class Window(QWidget):
             model.addWidget(self.neural)
             cleanup.addLayout(model, 1)
         root.addLayout(cleanup)
+        if sys.platform == "win32":
+            repairs = row(spacing=22)
+            self.repairs = self.option(repairs, "check", "Исправлять оговорки",
+                                       "Включите сокращение с Qwen. После диктовки каждую замену можно отменить отдельно.")
+            repairs.addWidget(label("«В среду, ой, в пятницу» → «В пятницу»", "hint"), 1)
+            root.addLayout(repairs)
         self.hint = label("", "hint")
         self.hint.setWordWrap(True)
         self.hint.setMinimumHeight(34)
@@ -285,6 +291,7 @@ class Window(QWidget):
         if sys.platform == "win32":
             self.model_button.setEnabled(not active)
             self.neural.setEnabled(not active and self.fillers.isChecked())
+            self.repairs.setEnabled(not active)
         self.editor.setPlaceholderText("Слушаю…" if active else "Нажмите «Начать» и говорите…")
         self.meter.buffer.clear()
         self.meter.update()

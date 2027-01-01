@@ -2,6 +2,7 @@
 import re
 
 from .fillers import _CLI, _CODE, _META, clean_dictation
+from .repairs import find_repairs, render as apply_repairs
 
 
 _END = re.compile(r"""[.!?…]+[»”"’')\]]*(?=\s|$)""")
@@ -34,7 +35,16 @@ _PROMPT = (
 _ASSISTANT = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 
 
-def spans(text: str, final: bool) -> list[tuple[int, int]]:
+_CONTINUATION = re.compile(r"\s*(?:нет|ой|(?:а\s+)?(?:точнее|вернее)|ошибся|ошиблась|поправка)\b", re.I)
+_REPAIR_PROMPT = (
+    "<|im_start|>system\nОтветь ДА, только если человек вначале сказал одно, тут же поправился и во втором варианте оставлено уточнение. "
+    "Например: «в семь, нет, в восемь» → «в восемь» — ДА. «денег нет, завтра будут» — НЕТ. "
+    "Ответь только ДА или НЕТ. /no_think"
+    "<|im_end|>\n<|im_start|>user\nТекст: "
+)
+
+
+def spans(text: str, final: bool, repairs=False) -> list[tuple[int, int]]:
     """Half-open source ranges. Exclude surrounding whitespace and the unstable tail."""
     found = []
     start = scanned = 0
@@ -43,6 +53,8 @@ def spans(text: str, final: bool) -> list[tuple[int, int]]:
         if len(_QUOTES.findall(text[scanned:end.end()])) % 2:
             quoted = not quoted
         scanned = end.end()
+        if repairs and _CONTINUATION.match(text, scanned):
+            continue
         if quoted or (end.group() == "." and _ABBR.search(text[max(start, scanned-16):scanned])):
             continue
         while start < scanned and text[start].isspace():
@@ -152,7 +164,7 @@ def _select(words, choices, reply):
     return skip
 
 
-def revise(text: str, generate) -> str:
+def revise(text: str, generate, approved=None) -> str:
     """Return words reconstructed only from this input. Never insert generated text."""
     if (_QUOTES.search(text) or _GUARD.search(text) or _META.search(text.lower())
             or _CLI.search(text) or _CODE.search(text)):
@@ -171,6 +183,19 @@ def revise(text: str, generate) -> str:
     choices = _choices(words, gaps)
     skip = {j for i, count in choices.items() for j in range(i, i+count)}
     candidate = _render(base, words, tokens, gaps, skip)
+    # Both shortening and repairs are judged by the very same inference. Keep the
+    # alternatives in source coordinates for independent undo in the editor.
+    changes = find_repairs(candidate) if approved is not None and find_repairs(text) else []
+    if changes:
+        proposed = apply_repairs(candidate, changes, set())
+        try:
+            reply = generate(_REPAIR_PROMPT + text + "\nКороче: " + proposed + _ASSISTANT, 6)
+        except Exception:
+            return base
+        if reply.strip().lower().rstrip(".!") in ("да", "yes"):
+            approved.extend(changes)
+            return candidate
+        return text
     if candidate == text:
         return text
     try:

@@ -52,8 +52,8 @@ class UiSmokeTest {
         return task.get()
     }
 
-    private fun <T : Any> await(what: String, probe: () -> T?): T {
-        val until = SystemClock.uptimeMillis() + 12_000
+    private fun <T : Any> await(what: String, timeoutMs: Long = 12_000, probe: () -> T?): T {
+        val until = SystemClock.uptimeMillis() + timeoutMs
         do {
             main(probe)?.let { return it }
             SystemClock.sleep(60)
@@ -499,6 +499,92 @@ class UiSmokeTest {
                 })
             } finally {
                 main { VoiceInput.testAudio = null }
+            }
+        }
+    }
+
+    @Test fun spokenRepairsCanBeRevertedIndependently() = exerciseRepairs(panel = false)
+
+    @Test fun spokenRepairInNotesPreservesSingleCommit() = exerciseRepairs(panel = true)
+
+    /** Opt in on an emulator with Qwen installed. Uses only the generated WAV fixtures. */
+    private fun exerciseRepairs(panel: Boolean) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("ladRepairsProbe") == "true")
+        assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        assertTrue(Models.ready("qwen"))
+        val file = if (panel) "repairs.wav" else "repairs2.wav"
+        val wave = instrumentation.context.assets.open(file).use { it.readBytes() }
+        val pcm = ByteBuffer.wrap(wave).order(ByteOrder.LITTLE_ENDIAN)
+        check(pcm.getShort(20).toInt() == 1 && pcm.getShort(22).toInt() == 1)
+        check(pcm.getInt(24) == SpeechSegments.RATE && pcm.getShort(34).toInt() == 16)
+        check(wave.decodeToString(36, 40) == "data" && pcm.getInt(40) == wave.size - 44)
+        pcm.position(44)
+        val fixture = VoiceInput.Fixture(ShortArray(pcm.remaining() / 2) { pcm.short })
+        withKeyboard { _, field, _, keys ->
+            val settings = mapOf(
+                "streaming" to "true", "punctuation" to "auto", "removeFillers" to "true",
+                "neuralCleanup" to "true", "fixRepairs" to "true", "post" to "false",
+                "voiceDelivery" to if (panel) "panel" else "inline"
+            )
+            val previous = settings.keys.associateWith { Store.string(it) }
+            val ime = keys.context as LadIme
+            val reviser = LadIme::class.java.getDeclaredField("revise").apply { isAccessible = true }.get(ime) as Reviser
+            fun button(name: String) = keys.rootView.tree().filterIsInstance<TextView>()
+                .firstOrNull { it.isShown && it.isClickable && it.text.toString() == name }
+            fun press(name: String) {
+                val control = await(name) { button(name) }
+                main { assertTrue(control.performClick()) }
+            }
+            fun expect(expected: String) {
+                await("verified text after repair") { true.takeIf { field.text.toString() == expected } }
+                main { assertEquals(-1, BaseInputConnection.getComposingSpanStart(field.text)) }
+            }
+            try {
+                main {
+                    for ((name, value) in settings) if (previous[name] != value) Store.set(name, value)
+                    VoiceInput.testAudio = fixture
+                    val mic = keys.rootView.tree().first { it.isShown && it.contentDescription == "Диктовка" }
+                    assertTrue(mic.performClick())
+                    assertTrue(fixture.started)
+                }
+                await("Qwen in memory") { reviser.editor?.takeIf { it.ready } }
+                await("complete synthetic audio") { true.takeIf { fixture.delivered == fixture.samples.size } }
+                if (panel) main {
+                    assertTrue(field.text.isEmpty())
+                    assertEquals(-1, BaseInputConnection.getComposingSpanStart(field.text))
+                }
+                press("Готово")
+                await("review after Qwen", 18_000) { button("Вернуть во вторник") }
+                main { checkScreenFlag(keys, false) }
+                val corrected = if (panel) "Встретимся в среду." else "Встретимся в среду, в 16:00."
+                if (!panel) {
+                    expect(corrected)
+                    press("Вернуть во вторник")
+                    expect("Встретимся во вторник, в 16:00.")
+                    press("Вернуть в 15:00")
+                    expect("Встретимся во вторник, в 15:00.")
+                    press("Выбрать в среду")
+                    expect("Встретимся в среду, в 15:00.")
+                    press("Как сказано")
+                    expect("Встретимся во вторник, ой, в среду, в 3. Нет, в 4 часа дня.")
+                    press("Исправить")
+                    expect("Встретимся в среду, в 15:00.")
+                    press("Выбрать в 16:00")
+                    expect(corrected)
+                }
+                press("Оставить")
+                await("review closed") { true.takeIf { button("Оставить") == null } }
+                expect(corrected)
+                instrumentation.sendStatus(2, Bundle().apply {
+                    putString(Instrumentation.REPORT_KEY_STREAMRESULT,
+                        "\nKLAVDIA_REPAIRS_OK panel=$panel qwen=true output=«$corrected»\n")
+                })
+            } finally {
+                main {
+                    VoiceInput.testAudio = null
+                    for ((name, value) in previous)
+                        if (Store.string(name) != value) Store.set(name, value.ifEmpty { null })
+                }
             }
         }
     }

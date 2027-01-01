@@ -790,6 +790,7 @@ class LadIme:InputMethodService() {
     private var take=0L
     private var live:LiveSpeech?=null
     private var cleanup:LiveCleanup?=null
+    private var trail:RepairTrail?=null
     private var draft:VoiceDraft?=null
     private var lastSpoken=""
     private var voiceStatus:TextView?=null
@@ -814,6 +815,7 @@ class LadIme:InputMethodService() {
         val clean=Store.bool("removeFillers")
         val warm=if(voiceMode=="auto" && clean)prepareEditor() else null
         val neural=warm!=null
+        trail=if(neural && Store.bool("fixRepairs"))RepairTrail() else null
         val fragments=Dictation.Fragments(voiceMode,clean && !neural)
         val lang=Store.string("language","auto")
         lastSpoken=""
@@ -843,7 +845,10 @@ class LadIme:InputMethodService() {
         val polish=if(warm!=null) LiveCleanup(warm,Store.bool("spaces"),
             onText={text,final->if(id==take)voiceText(e,editor,text,final)},
             onStatus={message->if(id==take)title.text=if(editor.deferred)"●  Панель · $message" else "●  $message"},
-            onDone={if(id==take)completeVoice(e,editor)}) else null
+            onDone={if(id==take)completeVoice(e,editor)},
+            onApproved=if(trail==null)null else {text,changes->
+                if(id==take)voiceText(e,editor,text,true,changes)
+            }) else null
         cleanup=polish
         val speech=LiveSpeech(applicationContext,streaming,voiceMode!="auto",fallback,lang,
             onText={text,final,seam-> if(id==take) {
@@ -870,15 +875,17 @@ class LadIme:InputMethodService() {
         checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED &&
         (!checkPosition || editor.current())
 
-    private fun voiceText(e:FieldIO,editor:VoiceDraft,part:String,final:Boolean) {
+    private fun voiceText(e:FieldIO,editor:VoiceDraft,part:String,final:Boolean,approved:List<Repair> = emptyList()) {
         if(!voiceCurrent(e,editor,!editor.deferred)){cancelVoice();hidePanel();return}
         val left=editor.before
         val gap=SentenceBuffer.needsGap(left,part) && Store.bool("spaces")
-        val value=if(gap)" $part" else part
+        val source=if(gap)" $part" else part
+        val changes=if(gap)approved.map{it.copy(start=it.start+1,end=it.end+1)} else approved
+        val value=if(final)trail?.append(source,changes) ?: source else source
         val history=if(editor.deferred)editor.panelTail else lastSpoken.takeLast(100)
         voiceStatus?.text=(history+value).ifBlank{"Говорите…"}
         if(editor.deferred) {
-            if(final && value.isNotEmpty() && editor.commit(value))lastSpoken=part
+            if(final && value.isNotEmpty() && editor.commit(value))lastSpoken=value.trimStart()
             return
         }
         if(!final){
@@ -887,13 +894,13 @@ class LadIme:InputMethodService() {
             editor.cancel()
         } else if(editor.commit(value)){
             remember("",value)
-            lastSpoken=part
+            lastSpoken=value.trimStart()
             typed="";pending=null
         } else {
             val offer=voiceCurrent(e,editor)
             cancelVoice()
             if(!offer){hidePanel();return}
-            show(label(part),line(action("Вставить",true){
+            show(label(value),line(action("Вставить",true){
                 if(valid(e) && prose && editor.current() && e.ic.getSelectedText(0).isNullOrEmpty()){
                     e.ic.commitText(value,1)
                     afterKey()
@@ -918,10 +925,42 @@ class LadIme:InputMethodService() {
             typed="";pending=null
             remember("",inserted)
         }
+        val choice=trail?.finish()
         cancelVoice();hidePanel()
         if(!validEnd)return
         afterKey()
+        if(choice!=null && offerRepairs(e,choice,post))return
         if(post)compare("fix") else if(empty)say("Речь не распознана")
+    }
+    private fun offerRepairs(e:FieldIO,choice:RepairChoice,post:Boolean):Boolean {
+        val at=e.snapshot()?:return false
+        val old=choice.value
+        if(!valid(e) || !prose || at.start!=at.end || at.selected.isNotEmpty() || !at.left.endsWith(old))return false
+        preview=at
+        fun current()=valid(e) && prose && preview==at && at==e.snapshot()
+        fun update(index:Int?) {
+            if(!current()){hidePanel();return}
+            if(index==null)choice.toggleOriginal() else choice.toggle(index)
+            val next=choice.value
+            preview=null
+            if(!e.replace(at,old,next)){say("Проверьте текст в поле");return}
+            val after=e.snapshot()
+            if(after==null || after.start!=at.start-old.length+next.length || !after.left.endsWith(next)){
+                hidePanel();return
+            }
+            remember(old,next)
+            afterKey()
+            if(!offerRepairs(e,choice,post))hidePanel()
+        }
+        val header=line(label("Оговорки",14),action(if(choice.original)"Исправить" else "Как сказано"){update(null)},
+            action("Оставить",true){val check=post && current();hidePanel();if(check)compare("fix")})
+        val buttons=choice.changes.mapIndexed { i,change->
+            val back=choice.usingEarlier(i)
+            val title=if(back)"Выбрать "+change.after else "Вернуть "+change.before
+            action(title){update(i)}.apply{contentDescription=if(back)"Исправить на "+change.after else title}
+        }
+        if(choice.original)show(header) else show(header,track(*buttons.toTypedArray()))
+        return true
     }
     private fun cancelVoice(){
         take++
@@ -936,7 +975,7 @@ class LadIme:InputMethodService() {
         if(cap!=null)Native.cancel()
         val e=io
         if(e!=null && currentInputConnection===e.ic)draft?.cancel()
-        draft=null;lastSpoken="";voiceStatus=null
+        draft=null;trail=null;lastSpoken="";voiceStatus=null
     }
     override fun onUpdateSelection(oldSelStart:Int,oldSelEnd:Int,newSelStart:Int,newSelEnd:Int,candidatesStart:Int,candidatesEnd:Int){
         super.onUpdateSelection(oldSelStart,oldSelEnd,newSelStart,newSelEnd,candidatesStart,candidatesEnd)

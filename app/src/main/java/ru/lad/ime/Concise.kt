@@ -34,9 +34,14 @@ internal object Concise {
         "Ответь только ДА или НЕТ. /no_think" +
         "<|im_end|>\n<|im_start|>user\nТекст: "
     private const val ASSISTANT = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    private val continuation = Regex("""\s*(?:нет|ой|(?:а\s+)?(?:точнее|вернее)|ошибся|ошиблась|поправка)\b""", RegexOption.IGNORE_CASE)
+    private const val REPAIR_PROMPT = "<|im_start|>system\nОтветь ДА, только если человек вначале сказал одно, тут же поправился и во втором варианте оставлено уточнение. " +
+        "Например: «в семь, нет, в восемь» → «в восемь» — ДА. «денег нет, завтра будут» — НЕТ. " +
+        "Ответь только ДА или НЕТ. /no_think" +
+        "<|im_end|>\n<|im_start|>user\nТекст: "
 
     /** Inclusive ranges in the original text. Whitespace and unfinished speech stay outside. */
-    fun spans(text: String, final: Boolean): List<IntRange> = buildList {
+    fun spans(text: String, final: Boolean, repairs: Boolean = false): List<IntRange> = buildList {
         var start = 0
         var scanned = 0
         var quoted = false
@@ -44,6 +49,7 @@ internal object Concise {
             val stop = end.range.last + 1
             if (quotes.findAll(text.substring(scanned, stop)).count() % 2 != 0) quoted = !quoted
             scanned = stop
+            if (repairs && continuation.matchesAt(text, stop)) continue
             if (quoted || end.value == "." &&
                 abbreviation.containsMatchIn(text.substring(maxOf(start, stop - 16), stop))) continue
             while (start < stop && text[start].isWhitespace()) start++
@@ -136,7 +142,9 @@ internal object Concise {
     }
 
     /** Always reconstruct text from the source. No generated text is inserted. */
-    fun revise(text: String, generate: (String, Int) -> String): String {
+    fun revise(text: String, generate: (String, Int) -> String): String = revise(text, null, generate)
+
+    fun revise(text: String, approved: MutableList<Repair>?, generate: (String, Int) -> String): String {
         if (quotes.containsMatchIn(text) || guard.containsMatchIn(text) ||
             meta.containsMatchIn(text.lowercase()) || Technical.looksLikeCode(text)) return text
         val base = Fillers.clean(text).ifBlank { text }
@@ -154,6 +162,18 @@ internal object Concise {
         val choices = choices(words, gaps)
         val skip = choices.entries.flatMap { (i, count) -> i until i+count }.toSet()
         val candidate = render(base, words, tokens, gaps, skip)
+        if (approved != null && Repairs.find(text).isNotEmpty()) {
+            val changes = Repairs.find(candidate)
+            if (changes.isNotEmpty()) {
+                val proposed = Repairs.render(candidate, changes, emptySet())
+                val reply = try {
+                    generate(REPAIR_PROMPT + text + "\nКороче: " + proposed + ASSISTANT, 6).trim()
+                } catch (_: Exception) { return base }
+                if (reply.lowercase().trimEnd('.', '!') !in setOf("да", "yes")) return text
+                approved.addAll(changes)
+                return candidate
+            }
+        }
         // Comparing identical strings would delay the next real edit on long dictations.
         if (candidate == text) return text
         val reply = try {
