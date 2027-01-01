@@ -6,14 +6,14 @@
 
 [Руководство по 0.5.0](docs/0.5.0.md) охватывает личный словарь, набор нескольких слов одним свайпом, стили диктовки, команды и ИИ-редактор выделенного текста.
 
-## [Опубликованные сборки 0.3.8 для Android и Windows](https://github.com/aleksgon1/Klava/releases/tag/android-windows-v0.3.8)
+## [Скачать Клавдию 0.5.0](https://github.com/aleksgon1/Klava/releases/tag/android-windows-v0.5.0)
 
-Распознавание речи уже встроено. Для сокращения диктовки отдельно скачайте [Qwen3, 1,1 ГБ](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.3.8/Qwen3-1.7B-Q4_K_M.gguf). Модель подходит обеим платформам. Если она уже установлена, повторно скачивать её не нужно.
+Распознавание речи уже встроено. Для сокращения диктовки отдельно скачайте [Qwen3, 1,1 ГБ](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.0/Qwen3-1.7B-Q4_K_M.gguf). Модель подходит обеим платформам. Если она уже установлена, повторно скачивать её не нужно.
 
 | Платформа | Файл | Как запустить |
 | --- | --- | --- |
-| Android 12+, ARM64 | [APK 0.3.8](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.3.8/Klavdia-0.3.8-Android-arm64.apk) | Откройте APK на телефоне. Если уже установлена «Клавдия» или «Лад» с той же подписью, подтвердите обновление. |
-| Windows x64 | [ZIP 0.3.8](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.3.8/Klavdia-0.3.8-Windows-x64.zip) | Распакуйте архив целиком и запустите `Klavdia.exe`. |
+| Android 12+, ARM64 | [APK 0.5.0](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.0/Klavdia-0.5.0-Android-arm64.apk) | Откройте APK на телефоне. Если уже установлена «Клавдия» или «Лад» с той же подписью, подтвердите обновление. |
+| Windows x64 | [ZIP 0.5.0](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.0/Klavdia-0.5.0-Windows-x64.zip) | Распакуйте архив целиком и запустите `Klavdia.exe`. |
 | macOS на Apple Silicon | [ZIP 0.3.4](https://github.com/aleksgon1/Klava/releases/download/v0.3.4/Klavdia-0.3.4-macOS-arm64.zip) | Переместите `Klavdia.app` в «Программы». |
 | Linux x64 | [TAR.GZ 0.3.4](https://github.com/aleksgon1/Klava/releases/download/v0.3.4/Klavdia-0.3.4-Linux-x64.tar.gz) | Распакуйте архив и выполните `./Klavdia/Klavdia`. |
 
