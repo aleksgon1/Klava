@@ -14,8 +14,31 @@ class WritingTests(unittest.TestCase):
         self.assertLessEqual(len(highlights(text)), 1250)
         self.assertIn("15:00", highlights(text))
         call = Mock(return_value="Встреча в 15:00.")
-        self.assertEqual(rewrite(text, "summary", "", call), "Встреча в 15:00.")
+        self.assertEqual(rewrite(text, "summary", "", call), "В итоге решили встретиться в 15:00.")
         call.assert_called_once()
+
+    def test_summary_keeps_deadlines_and_never_rewrites_tasks(self):
+        facts = ["Ирина сдаёт отчёт 14 мая.", "Павел оплачивает счёт 16 мая.",
+                 "Запуск 20 мая отменили.", "Решили запускать 27 мая."]
+        for intro in ("На встрече было 12 участников и обсуждали цвет логотипа. " * 110,
+                      "".join(f"В разделе {i} отчёта обсуждали палитру и новый шрифт презентации. "
+                              for i in range(1, 56))):
+            text = intro + " ".join(facts)
+            sample = highlights(text)
+            self.assertLessEqual(len(sample), 1250)
+            self.assertTrue(all(line in sample for line in facts))
+            for answer in ("1", "2, 100", "Ирина сдала отчёт 13 мая."):
+                result = rewrite(text, "summary", "", Mock(return_value=answer))
+                self.assertTrue(all(line in result for line in facts))
+                self.assertNotIn("сдала", result)
+                self.assertTrue(all(s.removeprefix("• ") in text for s in result.splitlines()))
+
+    def test_summary_keeps_source_order_and_negations(self):
+        text = "Готовность не подтвердили. Снимок прислали. Снимок прислали. Всё ещё проверяют."
+        self.assertEqual(rewrite(text, "summary", "", lambda *_: "3, 1"),
+                         "• Готовность не подтвердили.\n• Всё ещё проверяют.")
+        with self.assertRaises(ValueError):
+            rewrite(text, "summary", "", lambda *_: "")
 
     def test_voice_instruction_in_prompt(self):
         call = Mock(return_value="Встречаемся в пятницу.")

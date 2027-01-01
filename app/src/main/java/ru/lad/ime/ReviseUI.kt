@@ -101,7 +101,7 @@ class Reviser {
                         if(p==null)a else plan.apply(answer,p.emojis(""),p::emojiHint)
                     }
                     else -> if(writing) {
-                        if(kind=="summary" && a.length>1250)note="Итоги по ключевым предложениям"
+                        if(kind=="summary")note="Ключевые фразы из записи. Проверьте, все ли решения учтены."
                         Writing.rewrite(a,kind,instruction) { prompt,limit ->
                             if(epoch!=id) "" else warm?.generate(prompt,limit) ?: Engines.generate(prompt)
                         }.also { if(it==null)note="Qwen не вернула полную правку. Попробуйте более короткий текст." }

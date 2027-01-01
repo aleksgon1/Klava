@@ -15,7 +15,7 @@ internal object Writing {
     )
     private val markers = Regex("""<\||\|>|</?think>|[\x00-\x08\x0b\x0c\x0e-\x1f]""", RegexOption.IGNORE_CASE)
 
-    private fun blocks(text: String, size: Int = 1250) = buildList {
+    internal fun blocks(text: String, size: Int = 1250) = buildList {
         var rest = text.trim()
         while (rest.length > size) {
             val boundary = rest.lastIndexOfAny(listOf(". ", "! ", "? ", "\n"), size - 1)
@@ -28,33 +28,16 @@ internal object Writing {
         if (rest.isNotEmpty()) add(rest)
     }
 
-    /** Sample important sentences from all sections, including the end of a long take. */
-    fun highlights(text: String): String {
-        if (text.length <= 1250) return text
-        val parts = blocks(text, maxOf(1250, text.length / 7))
-        val budget = 1220 / parts.size
-        val important = Regex("""\d|решили|срок|нужно|договор|итог|важно|задач|планир|сдела""", RegexOption.IGNORE_CASE)
-        return parts.joinToString("\n") { part ->
-            val lines = part.split(Regex("""(?<=[.!?])\s+|\n+""")).map(String::trim)
-            var room = budget
-            val order = lines.indices.sortedByDescending { i ->
-                minOf(90, lines[i].length) + if (important.containsMatchIn(lines[i])) 540 else 0
-            }
-            order.filter { i ->
-                (lines[i].isNotBlank() && lines[i].length <= room).also { if (it) room -= lines[i].length + 1 }
-            }.sorted().joinToString(" ") { lines[it] }.ifBlank {
-                part.take(budget).substringBeforeLast(' ').trimEnd { it.isHighSurrogate() }
-            }
-        }
-    }
+    fun highlights(text: String) = MeetingSummary.highlights(text)
 
     fun rewrite(text: String, action: String, instruction: String, generate: (String, Int) -> String): String? {
         if (text.isBlank() || text.length > 32000 || markers.containsMatchIn(text + instruction)) return null
         if (action == "custom" && instruction.trim().length !in 1..300) return null
-        if (action != "summary" && text.length > 5000) return null
+        if (action == "summary") return MeetingSummary.summarize(text, generate)
+        if (text.length > 5000) return null
         val task = (actions[action]?.second ?: return null) + if (action == "custom") instruction.trim() else ""
         val parts = mutableListOf<String>()
-        for (part in blocks(if (action == "summary") highlights(text) else text)) {
+        for (part in blocks(text)) {
             val prompt = if (action=="custom" || action=="gentle" || action=="business") {
                 val job = if(action=="custom")instruction.trim() else if(action=="gentle")
                     "Сделай тон мягче и вежливее. Начни с «Пожалуйста»." else "Перепиши в деловом стиле."

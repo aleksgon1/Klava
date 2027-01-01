@@ -163,7 +163,7 @@ class Qwen:
         try:
             status, result = self._request("/completion", {
                 "prompt": prompt, "n_predict": max_tokens, "temperature": 0, "cache_prompt": False,
-            }, timeout=60 if max_tokens > 256 else 12)
+            }, timeout=60 if max_tokens > 256 or len(prompt) > 1100 else 12)
             content = result.get("content")
             if (self._alive() and status == 200 and result.get("stop_type") == "eos"
                     and result.get("truncated") is False and isinstance(content, str)):

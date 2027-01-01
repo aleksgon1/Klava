@@ -94,6 +94,7 @@ class WritingPanel(QFrame):
                            "QPlainTextEdit { font-size:15px; background:#101620; border-radius:8px; padding:7px; }")
         self.sequence = 0
         self.lease = self.audio = self.valid = self.writer = None
+        self.draining = None  # Keep the cancelled QThread alive until the device is closed.
         self.source = self.output = ""
         self.completed.connect(self.result)
         self.expiry = QTimer(self, interval=180000, singleShot=True)
@@ -180,6 +181,9 @@ class WritingPanel(QFrame):
             self.message.setText("В главном окне нажмите «Выбрать Qwen…» и укажите файл модели.")
             return
         if action == "custom" and not instruction:
+            if self.draining is not None or ctrl.session is not None:
+                self.message.setText("Микрофон освобождается. Повторите через секунду.")
+                return
             self.audio = Session()
             ctrl.models.prepare_speech()
             self.audio.load_engine = ctrl.models.speech
@@ -195,7 +199,7 @@ class WritingPanel(QFrame):
         self.busy(True)
         self.sequence += 1
         job = self.sequence
-        text = ctrl.personal.apply(self.source)
+        text = self.source if action == "summary" else ctrl.personal.apply(self.source)
         lease = self.lease = ctrl.models.editor(ctrl.model_path)
 
         def work():
@@ -220,7 +224,16 @@ class WritingPanel(QFrame):
 
     def recorded(self):
         audio = self.sender()
+        if audio is None:
+            return
         audio.deleteLater()
+        if audio is self.draining:
+            self.draining = None
+            # A cancelled stream can enter load_engine just after dismiss cleared
+            # the pool. Release that load without disturbing a new text preview.
+            if self.lease is None:
+                self.release()
+            return
         if audio is not self.audio:
             return
         self.audio = None
@@ -246,8 +259,8 @@ class WritingPanel(QFrame):
         self.output = value
         self.preview.setPlainText(value or self.source)
         note = "Проверьте имена, даты и числа перед заменой."
-        if self.title.text().startswith("Итоги") and len(self.source) > 1250:
-            note = "Итоги по ключевым предложениям. Проверьте подробности."
+        if self.title.text().startswith("Итоги"):
+            note = "Ключевые фразы из исходной записи. Проверьте, все ли решения учтены."
         self.message.setText(error or ("Изменений нет" if value == self.source else note))
         self.busy(False)
 
@@ -263,10 +276,9 @@ class WritingPanel(QFrame):
         self.sequence += 1
         self.hide()
         self.expiry.stop()
-        if self.audio:
-            self.audio.stop(True)
-            self.audio.wait()
-            self.audio = None
+        if self.audio is not None:
+            self.draining, self.audio = self.audio, None
+            self.draining.stop(True)
         if self.lease:
             self.lease.cancel()
             self.lease = None

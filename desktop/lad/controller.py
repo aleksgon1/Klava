@@ -518,6 +518,9 @@ class Controller(QObject):
             return
         if self.writer:
             self.writer.dismiss()
+            if self.writer.draining is not None:
+                self.notify("Микрофон освобождается. Повторите через секунду.")
+                return
         if self.review:
             self.review.dismiss()
         self.delay.stop()
@@ -799,6 +802,10 @@ class Controller(QObject):
             self.session.wait()
         if self.models:
             self.models.clear()
+        if self.writer and self.writer.draining is not None:
+            # The event loop is exiting. Clearing the pool first wakes sessions
+            # waiting for speech warm-up without blocking ordinary dismissals.
+            self.writer.draining.wait()
         if self.tray:
             self.tray.hide()
         self.settings.sync()

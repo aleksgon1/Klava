@@ -34,7 +34,34 @@ class WritingTest {
         assertTrue(sample.length<=1250)
         assertTrue(sample.contains("15:00"))
         var calls = 0
-        assertEquals("Итог", Writing.rewrite(raw,"summary","") { _, _ -> calls++; "Итог" })
+        assertEquals("В итоге решили встретиться в 15:00.", Writing.rewrite(raw,"summary","") { _, _ ->
+            calls++; "Встреча в 19:00."
+        })
         assertEquals(1,calls)
+    }
+
+    @Test fun summaryKeepsDeadlinesAndCannotChangeVerbs() {
+        val facts = listOf("Ирина сдаёт отчёт 14 мая.", "Павел оплачивает счёт 16 мая.",
+            "Запуск 20 мая отменили.", "Решили запускать 27 мая.")
+        for (intro in listOf("На встрече было 12 участников и обсуждали цвет логотипа. ".repeat(110),
+            (1..55).joinToString(" ") { "В разделе $it отчёта обсуждали палитру и новый шрифт презентации." })) {
+            val text = intro + " " + facts.joinToString(" ")
+            val raw = Writing.highlights(text)
+            assertTrue(raw.length <= 1250)
+            assertTrue(facts.all { it in raw })
+            for (reply in listOf("1", "2, 100", "Ирина сдала отчёт 13 мая.")) {
+                val result = requireNotNull(Writing.rewrite(text, "summary", "") { _, _ -> reply })
+                assertTrue(facts.all { it in result })
+                assertFalse(result.contains("сдала"))
+                assertTrue(result.lines().all { it.removePrefix("• ") in text })
+            }
+        }
+    }
+
+    @Test fun summaryKeepsSourceOrderAndNegations() {
+        val text = "Готовность не подтвердили. Снимок прислали. Снимок прислали. Всё ещё проверяют."
+        assertEquals("• Готовность не подтвердили.\n• Всё ещё проверяют.",
+            Writing.rewrite(text,"summary","") { _, _ -> "3, 1" })
+        assertNull(Writing.rewrite(text,"summary","") { _, _ -> "" })
     }
 }

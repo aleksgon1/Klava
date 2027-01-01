@@ -604,12 +604,96 @@ class UiSmokeTest {
         }
     }
 
-    @Test fun selectedTextGetsAPreviewBeforeTranslation() {
+    private fun selectedMenu(field: EditText, keys: KeysView): TextView {
+        val ime = keys.context as LadIme
+        main {
+            field.setText("До пятницы после")
+            field.setSelection(3, 10)
+        }
+        instrumentation.waitForIdleSync()
+        await("selection in input connection") {
+            ime.currentInputConnection?.getSelectedText(0)?.takeIf { it.toString() == "пятницы" }
+        }
+        main {
+            assertTrue(keys.rootView.tree().first { it.isShown && it.contentDescription == "Диктовка" }.performClick())
+        }
+        return await("selected range menu") {
+            keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+                it.isShown && it.isClickable && it.text.toString() == "Перевести"
+            }
+        }
+    }
+
+    /** Run with RECORD_AUDIO denied. The test never changes permissions itself. */
+    @Test fun selectionMenuWorksWithoutMicrophonePermission() {
+        assumeTrue(context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_DENIED)
+        withKeyboard { _, field, _, keys ->
+            selectedMenu(field, keys)
+            main {
+                assertEquals("До пятницы после", field.text.toString())
+                assertEquals(3, field.selectionStart)
+                assertEquals(10, field.selectionEnd)
+                checkScreenFlag(keys, false)
+            }
+        }
+    }
+
+    @Test fun staleWritingMenuCannotUseAnotherRange() = withKeyboard { _, field, _, keys ->
+        val previous = selectedMenu(field, keys)
+        main { field.setSelection(field.length()) }
+        await("menu dismissed after selection collapsed") { Unit.takeIf { !previous.isShown } }
+        main {
+            // Model a click queued on the old button before the selection moved.
+            previous.performClick()
+            assertFalse(keys.rootView.tree().filterIsInstance<TextView>().any {
+                it.isShown && it.text.toString() in setOf("Обработка…", "Применить", "Добавьте Qwen в разделе «Модели»")
+            })
+            assertEquals("До пятницы после", field.text.toString())
+            assertEquals(field.length(), field.selectionStart)
+        }
+    }
+
+    @Test fun longEditorResultCanBeUndone() = withKeyboard { _, field, _, keys ->
+        val ime = keys.context as LadIme
+        val old = "пятницы"
+        val result = "длинное предложение. ".repeat(64)
+        assertTrue(result.length > 1030)
+        main {
+            field.setText("До $old после")
+            field.setSelection(3, 3 + old.length)
+        }
+        instrumentation.waitForIdleSync()
+        await("selection before edit") { ime.currentInputConnection?.getSelectedText(0)?.takeIf { it.toString() == old } }
+        main { assertTrue(requireNotNull(ime.currentInputConnection).commitText(result, 1)) }
+        await("confirmed long replacement") {
+            ime.currentInputConnection?.getTextBeforeCursor(result.length, 0)?.takeIf { it.toString() == result }
+        }
+        // Exercise the same undo path as a generated preview with deterministic output.
+        val remember = LadIme::class.java.getDeclaredMethod("remember", String::class.java, String::class.java,
+            java.lang.Boolean.TYPE).apply { isAccessible = true }
+        val restore = LadIme::class.java.getDeclaredMethod("restore").apply { isAccessible = true }
+        main {
+            remember.invoke(ime, old, result, false)
+            assertEquals(true, restore.invoke(ime))
+        }
+        await("full replacement restored") { Unit.takeIf { field.text.toString() == "До $old после" } }
+    }
+
+    @Test fun selectedTextGetsAPreviewBeforeTranslation() = previewSelection(false)
+
+    @Test fun longSummaryKeepsDeadlinesAndCanBeUndone() = previewSelection(true)
+
+    private fun previewSelection(summary:Boolean) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("ladRepairsProbe") == "true")
         assumeTrue(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
         assertTrue(Models.ready("qwen"))
         withKeyboard { _, field, _, keys ->
-            val original = "До Завтра в пять, у главного входа. После"
+            val facts = listOf("Ирина сдаёт отчёт 14 мая.", "Павел оплачивает счёт 16 мая.",
+                "Запуск 20 мая отменили.", "Решили запускать 27 мая.")
+            val selected = if(summary) "На встрече было 12 участников, обсуждали старый логотип. ".repeat(40) +
+                facts.joinToString(" ") else "Завтра в пять, у главного входа."
+            val original = "До $selected После"
             fun press(name: String) {
                 val button = await(name, 35_000) {
                     keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
@@ -629,7 +713,7 @@ class UiSmokeTest {
                 }
             }
             main { assertTrue(keys.rootView.tree().first { it.isShown && it.contentDescription == "Диктовка" }.performClick()) }
-            press("Перевести")
+            press(if(summary)"Итоги" else "Перевести")
             await("preview", 35_000) {
                 keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
                     it.isShown && it.text.toString() == "Применить"
@@ -637,9 +721,10 @@ class UiSmokeTest {
             }
             main { assertEquals(original, field.text.toString()) }
             press("Применить")
-            await("translation in owned selection") {
-                field.text.toString().takeIf {
-                    it.startsWith("До ") && it.endsWith(" После") && it.contains("tomorrow", true)
+            await("edited text in owned selection") {
+                field.text.toString().takeIf { result ->
+                    result.startsWith("До ") && result.endsWith(" После") &&
+                        (if(summary) result.length < 500 && facts.all { it in result } else result.contains("tomorrow", true))
                 }
             }
             press("Отменить")

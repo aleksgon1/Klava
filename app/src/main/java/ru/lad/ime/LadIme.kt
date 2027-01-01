@@ -546,8 +546,9 @@ class LadIme:InputMethodService() {
     }
     private fun afterKey(){recase();configure();updateCandidates()}
     private fun remember(old:String,now:String,auto:Boolean=false){
-        val at=io?.snapshot()
-        undo=if(at!=null && !privateMode && at.left.endsWith(now))Remember(at,old,now,auto) else null
+        val e=io
+        val at=e?.snapshot()
+        undo=if(e!=null && at!=null && !privateMode && e.ownsTail(at,now))Remember(at,old,now,auto) else null
     }
     private fun restore():Boolean {
         val e=io?:return false
@@ -810,23 +811,31 @@ class LadIme:InputMethodService() {
             action("Отменить"){if(restore())hidePanel() else say("Нет доступной правки")},action("Готово"){anchor=null;hidePanel()})
         if(prose)show(edits,arrows,tools) else show(arrows,tools)
     }
-    private fun writingMenu(){
+    private fun writingMenu(selection:Span?=null){
         if(!prose)return
+        val e=io?:return
+        val at=selection ?: e.snapshot() ?: return say("В этом поле нельзя проверить выделение")
+        preview=at
         val actions=Writing.actions.map { (key,option) ->
-            action(option.first,key=="custom"){if(key=="custom")voice(instruction=true) else compare(key)}
+            action(option.first,key=="custom"){
+                // A delayed tap on a detached button must never edit another range.
+                if(preview!==at || !valid(e))return@action
+                if(key=="custom")voice(instruction=true,expected=at) else compare(key,expected=at)
+            }
         }
         show(track(*actions.take(4).toTypedArray(),action("Закрыть"){hidePanel()}),
             track(*actions.drop(4).toTypedArray()))
     }
-    private fun compare(kind:String,instruction:String="",dictated:String?=null){
+    private fun compare(kind:String,instruction:String="",dictated:String?=null,expected:Span?=null){
         val e=io?:return
         if(!prose || !valid(e))return
         stopWork()
         val t=e.snapshot()
+        if(expected!=null && expected!=t)return say("Выделение изменилось")
         if(dictated!=null && (t==null || !e.ownsTail(t,dictated)))return say("Не удалось подтвердить диапазон диктовки")
         val a=dictated ?: t?.segment() ?: e.ic.getSelectedText(0)?.toString() ?: e.before(1001)
         if(kind in Writing.actions && t==null && kind!="fix")return say("В этом поле нельзя проверить выделение")
-        val contentText=if(canLearn && kind in Writing.actions)Store.personalize(a,profile) else a
+        val contentText=if(canLearn && kind!="summary" && kind in Writing.actions)Store.personalize(a,profile) else a
         preview=t
         if(kind in Writing.actions || kind=="emoji")prepareEditor(explicit=true)
         show(line(label("Обработка…"),action("Отменить"){stopWork()}))
@@ -837,8 +846,14 @@ class LadIme:InputMethodService() {
             val content=LinearLayout(this).apply {
                 orientation=LinearLayout.VERTICAL
                 if(note.isNotBlank())addView(label(note,12))
-                addView(label(difference(a,b,false)))
-                addView(label(difference(a,b,true)))
+                if(kind=="summary"){
+                    addView(label(b))
+                    addView(label("Исходная запись",12))
+                    addView(label(a,14))
+                }else{
+                    addView(label(difference(a,b,false)))
+                    addView(label(difference(a,b,true)))
+                }
             }
             val scroll=ScrollView(this).apply { addView(content); layoutParams=LinearLayout.LayoutParams(-1,px(106)) }
             show(scroll,line(action(if(t==null)"Вставить" else "Применить",true){
@@ -850,7 +865,8 @@ class LadIme:InputMethodService() {
                 if(canLearn && kind=="fix")Store.correction(a,b,profile)
                 remember(if(t==null)"" else a,b)
                 pending=null;typed="";preview=null;afterKey()
-                show(line(label("Применено"),action("Отменить",true){if(restore())hidePanel() else say("Текст изменился")}))
+                if(undo==null)say("Применено")
+                else show(line(label("Применено"),action("Отменить",true){if(restore())hidePanel() else say("Текст изменился")}))
             },action("Оставить как есть"){hidePanel()}))
         }
     }
@@ -903,11 +919,18 @@ class LadIme:InputMethodService() {
     private var overflow=false
     private var voiceStyle="normal"
     private var voiceAutomatic=false
-    private fun voice(instruction:Boolean=false){
+    private fun voice(instruction:Boolean=false,expected:Span?=null){
         val e=io?:return
         if(!prose || !valid(e) || recording!=null)return
-        if(busy){if(waiting.size<50)waiting.addLast{voice(instruction)};return}
+        if(busy){if(waiting.size<50)waiting.addLast{voice(instruction,expected)};return}
+        if(expected!=null && preview!==expected)return
         stopWork()
+        val at=e.snapshot()
+        if(expected!=null && at!=expected)return say("Выделение изменилось")
+        val selection=at?.takeIf{it.selected.isNotBlank()}
+        if(!instruction && selection!=null){writingMenu(selection);return}
+        if(instruction && selection==null)return say("Выделите текст для голосовой правки")
+        if(instruction && !Models.ready("qwen"))return say("Добавьте Qwen в разделе «Модели»")
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){launch("MicPermission");return}
         val streaming=Store.bool("streaming")
         val model=speechModel(streaming)
@@ -915,10 +938,6 @@ class LadIme:InputMethodService() {
         if(!streaming && fallback==null){
             show(line(label("Включите потоковый ввод или добавьте модель",13),action("Настройки"){launch("Home")}));return
         }
-        val selection=e.snapshot()?.takeIf{it.selected.isNotBlank()}
-        if(!instruction && selection!=null){writingMenu();return}
-        if(instruction && selection==null)return say("Выделите текст для голосовой правки")
-        if(instruction && !Models.ready("qwen"))return say("Добавьте Qwen в разделе «Модели»")
         val editor=VoiceDraft(e,VoiceDraft.deferFor(pkg,Store.string("voiceDelivery","auto")))
         if(editor.selected && !instruction)return say("Снимите выделение перед диктовкой")
         instructionTarget=selection
@@ -988,7 +1007,7 @@ class LadIme:InputMethodService() {
                     val task=transcript.toString().trim()
                     cancelVoice();hidePanel()
                     if(valid(e) && selection==e.snapshot()){
-                        if(task.isBlank())say("Речь не распознана") else compare("custom",task)
+                        if(task.isBlank())say("Речь не распознана") else compare("custom",task,expected=selection)
                     }
                 }else if(polish!=null)polish.finish() else completeVoice(e,editor)
             }},
