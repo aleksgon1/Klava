@@ -1,9 +1,11 @@
 """Local, explicitly previewed edits. Model output never acts as a command."""
 import re
+from dataclasses import dataclass
 
 ACTIONS = {
     "short": ("Сократить", "Сократи исходный текст, убери лишние слова и повторы. Сохрани важные подробности и смысл."),
     "fix": ("Исправить", "Исправь орфографию, пунктуацию и грамматику, не меняй стиль и смысл."),
+    "layout": ("Раскладка", ""),
     "gentle": ("Смягчить", "Перепиши вежливо и доброжелательно. Смягчи резкость без новых обещаний и без изменения просьбы."),
     "business": ("Формально", "Перепиши кратко в нейтральном деловом стиле. Не добавляй обращения, подписи и вступления."),
     "casual": ("Проще", "Перепиши естественным разговорным языком, просто и ясно."),
@@ -38,17 +40,45 @@ _SUMMARY_PROMPT = ("<|im_start|>system\nВыбери до пяти самых в
                    "<|im_end|>\n<|im_start|>user\n")
 
 
+@dataclass(frozen=True)
+class SourceRange:
+    start: int
+    end: int
+    paragraph: int
+
+
+def _source_lines(text):
+    # Traverse every block, including duplicates, in exactly the model's order.
+    cursor = 0
+    for sentence in re.split(r"(?<=[.!?…])\s+|[\r\n]+", text):
+        for line in _blocks(sentence, 1200):
+            start = text.index(line, cursor)
+            cursor = start + len(line)
+            yield line, start
+
+
+def summary_sources(text, result):
+    """Map an extractive preview back to the retained (last) occurrence."""
+    lines = result.strip().split("\n")
+    if len(lines) > 1:
+        lines = [line.removeprefix("• ") for line in lines]
+    wanted = set(lines)
+    last = {line: start for line, start in _source_lines(text) if line in wanted}
+    if not all(line in last for line in lines):
+        return []
+    return [SourceRange(last[line], last[line] + len(line),
+                        sum(bool(s.strip()) for s in text[:last[line]+1].splitlines()))
+            for line in lines]
+
+
 def _candidates(text):
     """Keep distinct source sentences and rank commitments before incidental numbers."""
     unique = {}
-    order = 0
-    for sentence in re.split(r"(?<=[.!?…])\s+|[\r\n]+", text):
-        for line in _blocks(sentence, 1200):
-            key = " ".join(line.lower().split())
-            score = (10 * bool(_DECISION.search(line)) + 7 * bool(_DATE.search(line))
-                     + 4 * bool(_ACTION.search(line)))
-            unique[key] = (order, line, score)
-            order += 1
+    for order, (line, _) in enumerate(_source_lines(text)):
+        key = " ".join(line.lower().split())
+        score = (10 * bool(_DECISION.search(line)) + 7 * bool(_DATE.search(line))
+                 + 4 * bool(_ACTION.search(line)))
+        unique[key] = (order, line, score)
     items = sorted(unique.values())
     # In ordinary prose without deadlines draw from the whole recording.
     width = max(1, (len(items) + 5) // 6)
@@ -100,6 +130,9 @@ def _summarize(text, generate):
 
 
 def rewrite(text, action, instruction, generate):
+    if action == "layout" and text.strip() and len(text) <= 32000:
+        from .layout_switch import fix_layout
+        return fix_layout(text)
     if (action not in ACTIONS or not text.strip() or len(text) > 32000
             or _MARKERS.search(text + instruction)
             or (action == "custom" and not 1 <= len(instruction.strip()) <= 300)):

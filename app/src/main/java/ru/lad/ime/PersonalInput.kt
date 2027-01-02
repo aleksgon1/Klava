@@ -40,8 +40,8 @@ internal class PersonalInput(entries: List<Entry>) {
     }
 
     companion object {
-        // Skip mixed technical tokens, addresses, identifiers, hyphenated fragments and numbers.
-        private val token = Regex("""(?<![^\s(«“"])[а-яёА-ЯЁa-zA-Z]+(?=[.!?,:;…»”")]*(?:\s|$))""")
+        // Accept a whole hyphenated name, never a fragment of it, a URL or an identifier.
+        private val token = Regex("""(?<![^\s(«“"])[а-яёА-ЯЁa-zA-Z]+(?:[-’'][а-яёА-ЯЁa-zA-Z]+)*(?=[.!?,:;…»”")]*(?:\s|$))""")
         fun replacement(old: String, new: String): Boolean {
             val a = old.lowercase()
             val b = new.lowercase()

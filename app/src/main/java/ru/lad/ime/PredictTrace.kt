@@ -208,7 +208,12 @@ internal class PredictTrace(private val db: PredictLexicon) {
     fun decode(
         points: List<TracePoint>, keyboard: Map<Char, Pair<Float, Float>>,
         personal: Map<String, Int>, context: (String) -> Float
-    ): List<String> {
+    ): List<String> = ranked(points, keyboard, personal, 3, context).map { it.word }
+
+    fun ranked(
+        points: List<TracePoint>, keyboard: Map<Char, Pair<Float, Float>>,
+        personal: Map<String, Int>, limit: Int, context: (String) -> Float
+    ): List<SwipeScore> {
         if (points.size !in 2..8192 || points.any { !it.x.isFinite() || !it.y.isFinite() }) return emptyList()
         val length = initialize(points)
         if (!length.isFinite() || length < .4f) return emptyList()
@@ -309,7 +314,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
             }
         }
 
-        val top = mutableListOf<Pair<String, Float>>()
+        val top = mutableListOf<SwipeScore>()
         for (i in 0 until mainSize + used) {
             val item = if (i < mainSize) frequent[i] else extended[i - mainSize]
             val shape = geometry(item, length)
@@ -334,16 +339,16 @@ internal class PredictTrace(private val db: PredictLexicon) {
             val uncertainty = ((item.deviation - .15f) * 2f).coerceIn(0f, 1f)
             val score = shape + (.44f + .27f * uncertainty) * (prior - 7f) + .62f * context(word) +
                 personalLift - penalty
-            if (top.size == 3 && score <= top.last().second) continue
-            val existing = top.indexOfFirst { it.first.equals(item.shown, ignoreCase = true) }
+            if (top.size == limit && score <= top.last().score) continue
+            val existing = top.indexOfFirst { it.word.equals(item.shown, ignoreCase = true) }
             if (existing >= 0) {
-                if (score <= top[existing].second) continue
+                if (score <= top[existing].score) continue
                 top.removeAt(existing)
             }
-            val position = top.indexOfFirst { score > it.second }
-            top.add(if (position == -1) top.size else position, item.shown to score)
-            if (top.size > 3) top.removeAt(3)
+            val position = top.indexOfFirst { score > it.score }
+            top.add(if (position == -1) top.size else position, SwipeScore(item.shown, score, item.deviation))
+            if (top.size > limit) top.removeAt(limit)
         }
-        return top.map { it.first }
+        return top
     }
 }

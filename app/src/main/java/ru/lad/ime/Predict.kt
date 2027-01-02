@@ -307,6 +307,13 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
 
         val top = Choices()
         top.add(prefix, 100f)
+        // Offer a verified spelling without auto-replacing a possible name.
+        if (key.length >= 3 && !db.known(key) && personal.keys.none { it.equals(prefix, true) }) {
+            val other = LayoutSwitch.alternate(prefix)
+            val spelling = LayoutSwitch.brands[canonical(other)]
+            if (spelling != null || language(!ru).known(canonical(other)))
+                top.add(spelling ?: other, 40f)
+        }
         fun complete(w: String, penalty: Float) {
             if (w.length <= key.length) return
             val score = .83f * db.popularity(w) - .30f * (w.length - key.length) +
@@ -368,49 +375,15 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
     fun swipe(
         points: List<TracePoint>, map: Map<Char, Pair<Float, Float>>, context: String,
         ru: Boolean, personal: Map<String, Int>, profile: String
-    ) = rankStroke(points, map, context, ru, personal, profile, emptyMap())
+    ) = swipeWords(listOf(SwipePart(points, map)), context, ru, personal, profile) { emptyMap() }
 
-    private fun rankStroke(
-        points: List<TracePoint>, map: Map<Char, Pair<Float, Float>>, context: String,
-        ru: Boolean, personal: Map<String, Int>, profile: String, learned: Map<String, Int>
-    ): List<String> {
-        if (profile == "private" || profile == "code") return emptyList()
-        val db = language(ru)
-        val ctx = predictionContext(context, ru, personal, profile)
-        val boost = mutableMapOf<String, Float>()
-        for ((completion, count) in learned) {
-            val key = completion.substringBefore(' ')
-            boost[key] = maxOf(boost[key] ?: 0f, (1f + ln(1f + count)).coerceAtMost(5f))
-        }
-        return PredictTrace(db).decode(points, map, personal) { word ->
-            (ctx?.relevance(word) ?: 0f) + profileWeight(word, profile) + (boost[word] ?: 0f)
-        }.map { caseLike(it, "") }
-    }
-
-    /** Rank each section with the already recognised prefix. Never publish a partial gesture. */
+    /** Compatibility surface for callers that only need full phrase guesses. */
     internal fun swipeWords(
         sections: List<SwipePart>, context: String, ru: Boolean, personal: Map<String, Int>,
         profile: String, learned: (String) -> Map<String, Int>
     ): List<String> {
-        if (sections.isEmpty() || sections.size > 32 || profile in listOf("private", "code")) return emptyList()
-        val words = ArrayList<List<String>>()
-        var left = context
-        for ((points, map) in sections) {
-            val shortest = points.firstOrNull() ?: return emptyList()
-            val one = sections.size > 1 && points.all {
-                kotlin.math.hypot(it.x - shortest.x, it.y - shortest.y) < .45f
-            }
-            val candidates = if (one) {
-                val nearest = map.minByOrNull { (_, pos) ->
-                    kotlin.math.hypot(pos.first - shortest.x, pos.second - shortest.y)
-                }?.key ?: return emptyList()
-                if (nearest !in (if (ru) "аяивокусэбжз" else "ai")) return emptyList()
-                listOf(caseLike(nearest.toString(), ""))
-            } else rankStroke(points, map, left, ru, personal, profile, learned(left))
-            if (candidates.isEmpty()) return emptyList()
-            words += candidates
-            left = (left.trimEnd() + " " + candidates.first()).takeLast(320)
-        }
+        val words = swipeChoices(sections, context, ru, personal, profile, learned)
+        if (words.isEmpty()) return emptyList()
         if (words.size == 1) return words.single()
         val best = words.map { it.first() }
         return buildList {
@@ -420,6 +393,56 @@ class Predict(open: (String) -> InputStream, map: ((String) -> ByteBuffer)?) {
                 add(best.toMutableList().apply { set(i, option) }.joinToString(" "))
                 if (size == 3) return@buildList
             }
+        }
+    }
+
+    internal fun swipeChoices(
+        sections: List<SwipePart>, context: String, ru: Boolean, personal: Map<String, Int>,
+        profile: String, learned: (String) -> Map<String, Int>
+    ): List<List<String>> {
+        if (sections.isEmpty() || sections.size > 32 || profile in listOf("private", "code")) return emptyList()
+        val db = language(ru)
+        val names = PredictGesture.spellings + personal
+        fun stroke(i: Int): List<SwipeScore> {
+            val (points, map) = sections[i]
+            val shortest = points.firstOrNull() ?: return emptyList()
+            val one = sections.size > 1 && points.all {
+                kotlin.math.hypot(it.x - shortest.x, it.y - shortest.y) < .45f
+            }
+            if (one) {
+                val nearest = map.minByOrNull { (_, pos) ->
+                    kotlin.math.hypot(pos.first - shortest.x, pos.second - shortest.y)
+                }?.key ?: return emptyList()
+                if (nearest !in (if (ru) "аяивокусэбжз" else "ai")) return emptyList()
+                return listOf(SwipeScore(caseLike(nearest.toString(), ""), 0f))
+            }
+            val primary = PredictTrace(db).ranked(points, map, if (ru) personal else names, 10) {
+                profileWeight(it, profile)
+            }.map { it.copy(word = caseLike(it.word, "")) }
+            // A clear native gesture always wins. Try the other alphabet only
+            // on uncertain paths and insist on a much closer physical match.
+            val deviation = primary.firstOrNull()?.deviation ?: Float.POSITIVE_INFINITY
+            if (deviation < .28f) return primary
+            val alternate = PredictTrace(language(!ru)).ranked(points, PredictGesture.opposite(map),
+                if (ru) names else personal, 4) { 0f }.firstOrNull {
+                it.word.length >= 4 && it.deviation < .25f && it.deviation + .20f < deviation
+            } ?: return primary
+            return primary + alternate.copy(score = alternate.score - 1.5f)
+        }
+        return PredictGesture.decode(sections.size, context, ::stroke) { left, first ->
+            val recent = if (first) learned(left) else emptyMap()
+            val boost = mutableMapOf<String, Float>()
+            for ((completion, count) in recent) {
+                val key = completion.substringBefore(' ')
+                boost[key] = maxOf(boost[key] ?: 0f, (1f + ln(1f + count)).coerceAtMost(5f))
+            }
+            val ctx = when {
+                left.isBlank() -> null
+                left == context -> predictionContext(left, ru, personal, profile)
+                else -> db.model.infer(left)
+            }
+            val score: (String) -> Float = { word -> (ctx?.relevance(word) ?: 0f) + (boost[word] ?: 0f) }
+            score
         }
     }
 

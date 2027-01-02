@@ -8,7 +8,9 @@ from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QPainter, QPa
 from PySide6.QtWidgets import QWidget
 
 from . import APP_NAME
+from .gesture import Choice, resolve
 from .language import tokens
+from .layout_switch import BRANDS, alternate
 from .swipe import Swipe
 
 
@@ -64,6 +66,8 @@ class Keyboard(QWidget):
         self._shift_time = 0.
         self._keys: dict[str, QRectF] = {}
         self._candidates: list[str] = []
+        self._parts: list[list[str]] = []
+        self._part = 0
         self._trace: list[QPointF] = []
         self._pressed = self._hover = ""
         self._drag = None
@@ -85,7 +89,8 @@ class Keyboard(QWidget):
         self._keys["drag"] = QRectF(8, 4, 38, 38)
         self._keys["close"] = QRectF(self.width() - 46, 4, 38, 38)
         width = self.width() - 20
-        height = (self.height() - 55) / 5
+        top = 85 if self._parts else 45
+        height = (self.height() - top - 10) / 5
         rows = _SYMBOLS if self._symbols else _ROWS[self._language]
         self._unit = width / len(rows[1])
 
@@ -93,7 +98,7 @@ class Keyboard(QWidget):
             unit = width / sum(weight for _, weight in items)
             x = 10.
             for name, weight in items:
-                self._keys[name] = QRectF(x, 45 + index * height, unit * weight, height)
+                self._keys[name] = QRectF(x, top + index * height, unit * weight, height)
                 x += unit * weight
 
         for index, chars in enumerate(rows[:3]):
@@ -106,9 +111,31 @@ class Keyboard(QWidget):
 
     def _candidate_rect(self, i):
         width = (self.width() - 100) / 3
-        return QRectF(50 + i * width, 5, width, 36)
+        return QRectF(50 + i * width, 45 if self._parts else 5, width, 36)
+
+    def _part_rects(self):
+        """The current phrase and both adjacent pages, including on a small screen."""
+        if not self._parts:
+            return
+        available = self.width() - 100
+        count = min(len(self._parts), max(1, (available - 76) // 90))
+        page = self._part // count * count
+        shown = self._parts[page:page+count]
+        pad = 38 if count < len(self._parts) else 0
+        width = (available - 2*pad) / len(shown)
+        if page:
+            yield "previous", "‹", QRectF(50, 5, pad, 36)
+        if page + count < len(self._parts):
+            yield "next", "›", QRectF(self.width()-50-pad, 5, pad, 36)
+        for i, options in enumerate(shown):
+            yield f"part{page+i}", options[0], QRectF(50+pad+i*width, 5, width, 36)
+        yield "accept", "✓", QRectF(self.width()-50, 45, 40, 36)
 
     def _hit(self, pos):
+        if self._parts and not self._message:
+            for key, _, rect in self._part_rects():
+                if rect.contains(pos):
+                    return key
         for i in range(len(self._candidates)):
             if not self._message and self._candidate_rect(i).contains(pos):
                 return f"word{i}"
@@ -155,8 +182,27 @@ class Keyboard(QWidget):
         self._word_live = None
         self._tail = self._phrase = self._correcting = ""
         self._cancel_press()
-        self._candidates.clear()
+        self._discard_gesture()
         self._reset_message()
+
+    def _pending_gesture(self):
+        if self._parts:
+            return " ".join(options[0] for options in self._parts)
+        return self._candidates[0] if self._candidates else ""
+
+    def before_dictation(self):
+        if self._parts:
+            self._expire.start()
+            self._notify("Подтвердите фразу пробелом или ✓")
+            return False
+        return True
+
+    def _discard_gesture(self):
+        self._candidates = []
+        if self._parts:
+            self._parts = []
+            self._part = 0
+            self._layout()
 
     def reject_input(self):
         """Synchronous controller feedback. Do not learn from a rejected insertion."""
@@ -179,10 +225,11 @@ class Keyboard(QWidget):
     def correcting(self):
         return bool(self._correcting)
 
-    def _decoder(self):
-        if self._language not in self._decoders:
-            self._decoders[self._language] = Swipe(self._directory, self._language)
-        return self._decoders[self._language]
+    def _decoder(self, language=None):
+        language = language or self._language
+        if language not in self._decoders:
+            self._decoders[language] = Swipe(self._directory, language)
+        return self._decoders[language]
 
     def _vocabulary(self):
         return self.personal.words_for_swipe() if self.personal else {}
@@ -307,10 +354,34 @@ class Keyboard(QWidget):
             chunks[i] = chunk
         return chunks, trailing
 
+    def _stroke_scores(self, chunk, centers, model, local):
+        key = self._hit(chunk[0])
+        if len(chunk) == 1 or (len(key) == 1 and key.isalpha() and
+                               all(self._keys[key].contains(p) for p in chunk)):
+            return [Choice(key, 0.)] if len(key) == 1 and key.isalpha() else []
+        points = [self._point(p) for p in chunk]
+        primary = model.ranked(points, centers, personal=local)
+        deviation = primary[0].deviation if primary else float("inf")
+        if deviation >= .28:
+            # Decode the *same physical keys* in the other alphabet. Missing
+            # keys cannot be touched, so discard words that need any of them.
+            other = self._decoder("en" if self._language == "ru" else "ru")
+            positions = {alternate(ch): xy for ch, xy in centers.items()}
+            if "е" in positions:
+                positions.setdefault("ё", positions["е"])
+            mapped = {c: positions.get(c, (-10., -10.)) for c in other.alphabet}
+            for option in other.ranked(points, mapped, personal=local, limit=4):
+                if (len(option.word) >= 4 and option.deviation < .25 and
+                        option.deviation + .20 < deviation and
+                        all(c in positions for c in option.word.lower() if c.isalpha())):
+                    primary.append(option._replace(score=option.score - 1.5))
+                    break
+        return primary
+
     def _recognize(self):
-        previous = self._candidates[0] if self._candidates else None
-        accepted = [previous] if previous else []
-        local = self._vocabulary()
+        previous = self._pending_gesture()
+        local = {key: (word, .35) for key, word in BRANDS.items()}
+        local.update(self._vocabulary())
         try:
             chunks, trailing = self._segments()
         except ValueError:
@@ -319,31 +390,35 @@ class Keyboard(QWidget):
         try:
             model = self._decoder()
             centers = {ch: self._point(self._center(ch)) for ch in self._keys if len(ch) == 1}
-            for i, chunk in enumerate(chunks):
-                context = self._tail + " ".join(accepted)
-                key = self._hit(chunk[0])
-                if (len(chunk) == 1 or
-                        (len(key) == 1 and key.isalpha() and all(self._keys[key].contains(p) for p in chunk))):
-                    words = [key] if len(key) == 1 and key.isalpha() else []
-                else:
-                    words = model.decode([self._point(p) for p in chunk], centers,
-                                         context=context, personal=local)
-                if not words:
-                    self._notify("Не удалось распознать жест")
-                    return
+            rows = [self._stroke_scores(chunk, centers, model, local) for chunk in chunks]
+            choices = resolve(rows, self._tail + previous, model.model)
+            if not choices:
+                self._notify("Не удалось распознать жест")
+                return
+            for i, words in enumerate(choices):
                 if self.personal:
                     fixed = self.personal.apply(words[0])
                     if fixed != words[0]:
                         words = list(dict.fromkeys([fixed] + words))[:3]
                 if i == 0 or self._shift == 2:
                     words = [self._case(word) for word in words]
-                if i != len(chunks)-1 or trailing:
-                    accepted.append(words[0])
+                choices[i] = list(dict.fromkeys(words))
         except (OSError, ValueError):
             self._notify("Не удалось открыть словарь свайпа")
             return
-        # Keep only the newest word provisional. No deletion in other programs.
-        self._candidates = [] if trailing else words
+        # A multiword swipe stays editable until Space, punctuation, a new
+        # stroke, or explicit confirmation. Never delete text in another app.
+        self._discard_gesture()
+        accepted = [previous] if previous else []
+        if trailing:
+            accepted.extend(options[0] for options in choices)
+        elif len(choices) > 1:
+            self._parts = choices
+            self._part = len(choices)-1
+            self._candidates = choices[-1]
+            self._layout()
+        else:
+            self._candidates = choices[0]
         self._use_shift()
         self._reset_message()
         self._expire.start()
@@ -406,6 +481,8 @@ class Keyboard(QWidget):
         if key == "close":
             self.close()
         elif key == "lang":
+            if self._parts and not self._send(self._pending_gesture() + " "):
+                return
             self.clear_candidates()
             self._language = "en" if self._language == "ru" else "ru"
             self._symbols = False
@@ -420,16 +497,33 @@ class Keyboard(QWidget):
             else:
                 self._shift = 0 if self._shift else 1
             self._shift_time = now
+        elif self._parts and (key.startswith("part") or key in ("previous", "next")):
+            if key.startswith("part"):
+                self._part = int(key[4:])
+            else:
+                visible = [int(k[4:]) for k, _, _ in self._part_rects() if k.startswith("part")]
+                self._part = visible[0]-1 if key == "previous" else visible[-1]+1
+            self._candidates = self._parts[self._part]
+            self._expire.start()
+        elif key == "accept" and self._parts:
+            phrase = self._pending_gesture()
+            self._discard_gesture()
+            self._send(phrase + " ")
         elif key.startswith("word"):
             word = self._candidates[int(key[-1])]
-            self._candidates.clear()
-            self._send(word + " ")
+            if self._parts:
+                self._candidates.remove(word)
+                self._candidates.insert(0, word)
+                self._expire.start()
+            else:
+                self._discard_gesture()
+                self._send(word + " ")
         elif key == "phrase" and self._can_complete():
             self._send(self._phrase + " ")
         elif key in ("Tab", "Left", "Right", "Return"):
             if self._candidates:
-                word = self._candidates.pop(0)
-                self._candidates.clear()
+                word = self._pending_gesture()
+                self._discard_gesture()
                 if not self._send(word):
                     return
             self.special.emit(key)
@@ -437,8 +531,8 @@ class Keyboard(QWidget):
         elif len(key) == 1:
             prefix = ""
             if self._candidates:
-                prefix = self._candidates.pop(0) + (" " if key.isalnum() else "")
-                self._candidates.clear()
+                prefix = self._pending_gesture() + (" " if key.isalnum() else "")
+                self._discard_gesture()
             self._send(prefix + self._case(key))
             if key.isalpha():
                 self._use_shift()
@@ -465,7 +559,14 @@ class Keyboard(QWidget):
                 self._drag = event.globalPosition().toPoint() - self.pos()
         elif key == "BackSpace":
             if self._candidates:
-                self._candidates.clear()
+                if self._parts:
+                    self._parts.pop()
+                    self._candidates = self._parts[-1] if self._parts else []
+                    self._part = max(0, len(self._parts)-1)
+                    if not self._parts:
+                        self._layout()
+                else:
+                    self._discard_gesture()
             else:
                 self._repeat.start(460)
                 self._erase()
@@ -554,6 +655,11 @@ class Keyboard(QWidget):
                                      "Свайп через пробел для фразы  ·  Вверх с пробела для подсказки")
             self._text(p, QRectF(50, 4, self.width() - 100, 38), hint, _MUTED, 14)
         else:
+            for key, word, rect in self._part_rects():
+                r = rect.adjusted(3, 1, -3, -1)
+                selected = key in (f"part{self._part}", "accept")
+                self._box(p, r, "#344457" if self._hover == key else "#203e42" if selected else "#232e40")
+                self._text(p, r, word, _MINT if selected else _WHITE, 16, selected)
             for i, word in enumerate(self._candidates):
                 r = self._candidate_rect(i).adjusted(3, 1, -3, -1)
                 if self._hover == f"word{i}" or self._pressed == f"word{i}":

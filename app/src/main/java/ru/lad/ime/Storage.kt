@@ -49,7 +49,8 @@ class LadApp:Application() {
 object Store {
     private lateinit var app:Application
     private val queue=CoroutineScope(SupervisorJob()+Executors.newSingleThreadExecutor().asCoroutineDispatcher())
-    private val dict by lazy { Room.databaseBuilder(app,Lexicon::class.java,"words.db").build().words() }
+    private val database by lazy { Room.databaseBuilder(app,Lexicon::class.java,"words.db").build() }
+    private val dict by lazy { database.words() }
     @Volatile private var prefs=mapOf<String,String>()
     @Volatile var entries=listOf<Entry>()
         private set
@@ -148,6 +149,22 @@ object Store {
     }
     fun change(then:()->Unit={},invalidate:Boolean=true,op:Dictionary.()->Unit) {
         queue.launch { runCatching { dict.op(); reload(invalidate) }; withContext(Dispatchers.Main){then()} }
+    }
+    internal fun importWords(selected:List<WordFile.Change>, then:(Boolean)->Unit) {
+        queue.launch {
+            val ok = runCatching {
+                database.runInTransaction {
+                    // Never overwrite a spelling changed while the preview was open.
+                    check(WordFile.preview(selected.map { it.next.word }, dict.all()) == selected)
+                    for (change in selected) {
+                        change.previous.forEach(dict::delete)
+                        dict.put(change.next)
+                    }
+                }
+                reload()
+            }.isSuccess
+            withContext(Dispatchers.Main) { then(ok) }
+        }
     }
     fun reset(then:()->Unit) {
         prefs=emptyMap()

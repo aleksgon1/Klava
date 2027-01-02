@@ -74,7 +74,7 @@ class LadIme:InputMethodService() {
     private data class Remember(val at:Span,val old:String,val now:String,val auto:Boolean=false)
     private var undo:Remember?=null
     private val screen=object:BroadcastReceiver(){
-        override fun onReceive(context:Context,intent:Intent){endSession()}
+        override fun onReceive(context:Context,intent:Intent){cancelVoice();forgetPause();endSession()}
     }
     override fun onCreate() {
         super.onCreate()
@@ -83,6 +83,7 @@ class LadIme:InputMethodService() {
     }
     override fun onDestroy() {
         endSession()
+        forgetPause()
         unregisterReceiver(screen)
         ranking.shutdownNow()
         scope.cancel()
@@ -171,6 +172,7 @@ class LadIme:InputMethodService() {
             profile=Store.string("app.$pkg","normal")
             manualPrivate=Store.bool("privacy",false)
             refresh()
+            if(privateMode)forgetPause() else keys.post { if(id==session) offerPause() }
             repeat(50){
                 if(id!=session || !active || privateMode)return@launch
                 if(Store.predictor!=null) {updateCandidates();return@launch}
@@ -191,6 +193,8 @@ class LadIme:InputMethodService() {
     }
     private fun endSession() {
         if(!active && io==null)return
+        if(recording!=null && field.learn)savePause()
+        if(paused?.sameSessionOnly==true)forgetPause()
         active=false
         session++
         clearLocal()
@@ -235,7 +239,7 @@ class LadIme:InputMethodService() {
     }
     override fun onWindowShown(){
         super.onWindowShown()
-        if(::keys.isInitialized)keys.post { prepareSpeech() }
+        if(::keys.isInitialized)keys.post { prepareSpeech();offerPause() }
     }
     private fun clearLocal(){
         generation++
@@ -314,6 +318,7 @@ class LadIme:InputMethodService() {
     }
     private fun togglePrivate(){
         if(field.locked)return
+        forgetPause()
         clearLocal()
         if(profile=="private"){profile="normal";Store.set("app.$pkg",null)}
         else {manualPrivate=!manualPrivate;Store.set("privacy",manualPrivate)}
@@ -466,6 +471,45 @@ class LadIme:InputMethodService() {
         show(row)
         replacements=row
     }
+    // One short row, even on a folded screen. Pick a word, then its alternative.
+    // One verified replace keeps the rest of the gesture and the caret together.
+    private fun offerGestureWords(e:FieldIO,at:Span,choices:List<List<String>>,index:Int?=null) {
+        if(choices.size==1)return offerReplacements(e,at,choices.single())
+        val original=choices.joinToString(" "){it.first()}
+        if(!suggest || choices.none{it.size>1} || at.selected.isNotEmpty() || !at.left.endsWith(original))return
+        lateinit var row:View
+        fun current()=replacements===row && !busy && valid(e) && suggest && pending?.span()==at
+        row=if(index==null) {
+            val buttons=choices.mapIndexed { i,options ->
+                val word=options.first()
+                if(options.size==1)label(word,14)
+                else action("$word ▾") {
+                    if(current())offerGestureWords(e,at,choices,i)
+                }.apply{contentDescription="Варианты слова $word, позиция ${i+1}"}
+            }
+            track(*buttons.toTypedArray())
+        } else {
+            val word=choices[index].first()
+            val back=action("‹ $word",true){if(current())offerGestureWords(e,at,choices)}
+            val buttons=choices[index].drop(1).map { option ->
+                action(option) {
+                    if(!current())return@action
+                    val changed=choices.toMutableList().apply { set(index,listOf(option)+(choices[index]-option)) }
+                    val text=changed.joinToString(" "){it.first()}
+                    if(!e.replace(at,original,text))return@action
+                    hidePanel()
+                    remember(original,text)
+                    pending=e.anchor()?.takeIf{it.selected.isEmpty() && it.left.endsWith(text)}
+                    if(collecting && !Words.guarded(at.left)) Store.correction(word,option,profile)
+                    pending?.span()?.let{offerGestureWords(e,it,changed)}
+                    afterKey()
+                }.apply{contentDescription="Заменить $word на $option"}
+            }
+            track(back,*buttons.toTypedArray())
+        }
+        show(row)
+        replacements=row
+    }
     private fun swipe(points:List<TracePoint>,map:Map<Char,Pair<Float,Float>>) {
         swipeWords(listOf(SwipePart(points,map)))
     }
@@ -501,7 +545,7 @@ class LadIme:InputMethodService() {
         val context=if(useContext) snap.left.takeLast(320) else ""
         ranking.execute {
             val options=runCatching{
-                p.swipeWords(parts,context,lang,if(useContext) Store.personal(lang,mode,useHistory) else emptyMap(),mode) {
+                p.swipeChoices(parts,context,lang,if(useContext) Store.personal(lang,mode,useHistory) else emptyMap(),mode) {
                     if(useHistory) Store.continuations(lang,mode,it) else emptyMap()
                 }
             }.getOrDefault(emptyList())
@@ -511,18 +555,25 @@ class LadIme:InputMethodService() {
                 if(!valid(e) || !canSwipe){waiting.clear();return@post}
                 if(replacements!=null)hidePanel()
                 if(options.isNotEmpty()) {
-                    val list=options.map{when{caps->it.uppercase();shift?:automatic->it.replaceFirstChar(Char::uppercaseChar);else->it}}
+                    val choices=options.mapIndexed { i, words ->
+                        words.map { when {
+                            caps->it.uppercase()
+                            i==0 && (shift?:automatic)->it.replaceFirstChar(Char::uppercaseChar)
+                            else->it
+                        } }.distinct()
+                    }
+                    val phrase=choices.joinToString(" "){it.first()}
                     val priorWord=snap.left.lastOrNull()?.isLetter()==true ||
                         (snap.left.isEmpty() && pending?.matches(snap)==true)
                     val sep=if(field.spaceBetweenWords && snap.selected.isEmpty() && Store.bool("spaces") &&
                         priorWord && !Words.guarded(snap.left))" " else ""
-                    val v=sep+list.first()
+                    val v=sep+phrase
                     val accepted=e.commitGesture(snap,v)
                     if(accepted==null){waiting.clear();return@post}
                     if(accepted) {
                         confirmPending(snap)
                         if(collecting && snap.selected.isNotEmpty() && !Words.guarded(snap.left+snap.selected))
-                            Store.correction(snap.selected,list.first(),mode)
+                            Store.correction(snap.selected,phrase,mode)
                         watched=null
                         prepareEditor()
                         if(suggest)remember(snap.selected,v) else undo=null
@@ -530,7 +581,7 @@ class LadIme:InputMethodService() {
                         pending=if(field.spaceBetweenWords) e.anchor()?.takeIf {
                             it.selected.isEmpty() && (it.left.endsWith(v) || (it.start==null && it.left.isEmpty()))
                         } else null
-                        pending?.span()?.let { offerReplacements(e,it,list) }
+                        pending?.span()?.let { offerGestureWords(e,it,choices) }
                         updateCandidates()
                     } else say("Редактор не принял слово")
                 } else {
@@ -571,7 +622,8 @@ class LadIme:InputMethodService() {
         if(cmd==":geometry") {
             // An already completed gesture carries its own immutable key map.
             // KeysView cancels any unfinished touch when it changes size.
-            cancelVoice();revise.cancel();preview=null;hidePanel();return
+            if(recording!=null)savePause()
+            cancelVoice();revise.cancel();preview=null;hidePanel();offerPause();return
         }
         if(busy){if(waiting.size<50)waiting.addLast{event(cmd)};return}
         if(emojiQuery!=null && cmd !in listOf(":lang",":shift",":menu")){
@@ -835,35 +887,26 @@ class LadIme:InputMethodService() {
         if(dictated!=null && (t==null || !e.ownsTail(t,dictated)))return say("Не удалось подтвердить диапазон диктовки")
         val a=dictated ?: t?.segment() ?: e.ic.getSelectedText(0)?.toString() ?: e.before(1001)
         if(kind in Writing.actions && t==null && kind!="fix")return say("В этом поле нельзя проверить выделение")
-        val contentText=if(canLearn && kind!="summary" && kind in Writing.actions)Store.personalize(a,profile) else a
+        val contentText=if(canLearn && kind!="summary" && kind!="layout" && kind in Writing.actions)Store.personalize(a,profile) else a
         preview=t
-        if(kind in Writing.actions || kind=="emoji")prepareEditor(explicit=true)
+        if((kind in Writing.actions && kind!="layout") || kind=="emoji")prepareEditor(explicit=true)
         show(line(label("Обработка…"),action("Отменить"){stopWork()}))
         revise.request(contentText,kind,instruction) { answer,note ->
             if(!valid(e) || !prose || t!=e.snapshot()) {hidePanel();return@request}
             val b=answer?.let{if(dictated!=null)dictated.takeWhile(Char::isWhitespace)+it.trim() else it}
             if(b==null || b==a) {say(note.ifBlank{"Изменений нет"});return@request}
-            val content=LinearLayout(this).apply {
-                orientation=LinearLayout.VERTICAL
-                if(note.isNotBlank())addView(label(note,12))
-                if(kind=="summary"){
-                    addView(label(b))
-                    addView(label("Исходная запись",12))
-                    addView(label(a,14))
-                }else{
-                    addView(label(difference(a,b,false)))
-                    addView(label(difference(a,b,true)))
-                }
-            }
-            val scroll=ScrollView(this).apply { addView(content); layoutParams=LinearLayout.LayoutParams(-1,px(106)) }
-            show(scroll,line(action(if(t==null)"Вставить" else "Применить",true){
+            val inspection=EditInspection(this,a,b,kind,note)
+            show(inspection.view,line(action(if(t==null)"Вставить" else "Применить",true){
+                if(!inspection.view.isAttachedToWindow)return@action
                 if(!valid(e) || !prose || (t!=null && t!=e.snapshot())) {hidePanel();return@action}
+                val chosen=inspection.text
+                if(chosen==a){hidePanel();return@action}
                 if(t==null) {
                     if(e.ic.getSelectedText(0)?.isNotEmpty()!=false)return@action say("Снимите выделение и повторите")
-                    e.ic.commitText(b,1)
-                } else if(!e.replace(t,a,b))return@action say("Текст изменился. Повторите проверку")
-                if(canLearn && kind=="fix")Store.correction(a,b,profile)
-                remember(if(t==null)"" else a,b)
+                    e.ic.commitText(chosen,1)
+                } else if(!e.replace(t,a,chosen))return@action say("Текст изменился. Повторите проверку")
+                if(canLearn && kind=="fix")Store.correction(a,chosen,profile)
+                remember(if(t==null)"" else a,chosen)
                 pending=null;typed="";preview=null;afterKey()
                 if(undo==null)say("Применено")
                 else show(line(label("Применено"),action("Отменить",true){if(restore())hidePanel() else say("Текст изменился")}))
@@ -906,6 +949,63 @@ class LadIme:InputMethodService() {
         }
         show(tabs,label(query.ifEmpty{cat.ifEmpty{"Поиск по буквам · RU / EN"}},13),grid)
     }
+    private var paused:VoicePause?=null
+    private var pausePanel:View?=null
+    private var pauseRequested=false
+    private var voiceField:VoiceField?=null
+    private var voicePreview=""
+    private val expirePause=Runnable { forgetPause() }
+    private fun voiceIdentity():VoiceField? {
+        val info=currentInputEditorInfo?:return null
+        val client=currentInputBinding
+        if(info.packageName!=pkg)return null
+        return VoiceField(pkg,client?.uid?:-1,client?.pid?:-1,info.fieldId,info.fieldName,info.inputType)
+    }
+    private fun forgetPause(){
+        main.removeCallbacks(expirePause)
+        paused=null
+        if(::extra.isInitialized && pausePanel?.parent===extra)hidePanel()
+        pausePanel=null
+    }
+    private fun savePause():Boolean {
+        if(!prose || overflow || instructionTarget!=null || recording==null)return false
+        val identity=voiceField?:return false
+        val editor=draft?:return false
+        val (at,visible)=editor.freeze()?:return false
+        val text=transcript.toString()+if(editor.deferred)voicePreview else visible
+        if(text.isBlank() || text.length>32000)return false
+        if(visible.isNotEmpty() && io?.ic===currentInputConnection)
+            runCatching { io?.ic?.finishComposingText() }
+        forgetPause()
+        paused=VoicePause(identity,at,SystemClock.elapsedRealtime(),text,editor.deferred,voiceStyle,voiceAutomatic,!field.learn)
+        main.postDelayed(expirePause,VoicePause.TTL)
+        return true
+    }
+    private fun resumable(p:VoicePause,e:FieldIO):Boolean {
+        if(paused!==p || !valid(e) || !prose || recording!=null)return false
+        if(!field.learn && !p.sameSessionOnly)return false
+        val at=e.snapshot()?:return false
+        return p.accepts(voiceIdentity(),at,SystemClock.elapsedRealtime()) && (p.deferred || e.ownsTail(at,p.text))
+    }
+    private fun offerPause(message:String="Пауза · до 5 минут"){
+        val p=paused?:return
+        val e=io?:return
+        if(!resumable(p,e) || extra.childCount>0)return
+        preview=e.snapshot()
+        val header=label(message,13)
+        pausePanel=header
+        show(header,line(action("Продолжить",true){
+            if(header.parent===extra && resumable(p,e))voice(resume=p)
+        },action("Готово"){
+            if(header.parent!==extra || !resumable(p,e))return@action
+            val editor=VoiceDraft(e,p.deferred)
+            if(!editor.current() || p.deferred && !editor.commit(p.text))return@action
+            forgetPause()
+            draft=editor;transcript=StringBuilder(p.text);lastSpoken=p.text.trimStart()
+            voiceStyle=p.style;voiceAutomatic=p.automatic
+            completeVoice(e,editor)
+        },action("Закрыть"){if(header.parent===extra)forgetPause()}))
+    }
     private var recording:VoiceInput?=null
     private var take=0L
     private var live:LiveSpeech?=null
@@ -919,10 +1019,16 @@ class LadIme:InputMethodService() {
     private var overflow=false
     private var voiceStyle="normal"
     private var voiceAutomatic=false
-    private fun voice(instruction:Boolean=false,expected:Span?=null){
+    private fun voice(instruction:Boolean=false,expected:Span?=null,resume:VoicePause?=null){
         val e=io?:return
         if(!prose || !valid(e) || recording!=null)return
-        if(busy){if(waiting.size<50)waiting.addLast{voice(instruction,expected)};return}
+        if(busy){if(waiting.size<50)waiting.addLast{voice(instruction,expected,resume)};return}
+        if(resume!=null && !resumable(resume,e))return
+        if(resume==null && !instruction && paused?.let{resumable(it,e)}==true){
+            if(pausePanel?.parent===extra)voice(resume=paused)
+            else {stopWork();offerPause()}
+            return
+        }
         if(expected!=null && preview!==expected)return
         stopWork()
         val at=e.snapshot()
@@ -938,14 +1044,18 @@ class LadIme:InputMethodService() {
         if(!streaming && fallback==null){
             show(line(label("Включите потоковый ввод или добавьте модель",13),action("Настройки"){launch("Home")}));return
         }
-        val editor=VoiceDraft(e,VoiceDraft.deferFor(pkg,Store.string("voiceDelivery","auto")))
+        val editor=VoiceDraft(e,resume?.deferred?:VoiceDraft.deferFor(pkg,Store.string("voiceDelivery","auto")))
         if(editor.selected && !instruction)return say("Снимите выделение перед диктовкой")
+        if(resume!=null && (!resumable(resume,e) || !editor.current() ||
+                (editor.deferred && !editor.commit(resume.text))))return say("Проверьте поле и курсор")
+        forgetPause()
+        voiceField=voiceIdentity()
         instructionTarget=selection
-        transcript=StringBuilder();overflow=false
+        transcript=StringBuilder(resume?.text.orEmpty());overflow=false
         generation++
         candidates.forEach {it.text="";it.contentDescription=null;it.setOnClickListener(null)}
         draft=editor
-        voiceStyle=Store.string("voiceStyle","normal")
+        voiceStyle=resume?.style?:Store.string("voiceStyle","normal")
         val voiceMode=when{instruction->"auto";voiceStyle=="literal"->"literal";else->Store.string("punctuation","auto")}
         voiceAutomatic=voiceMode=="auto" && !instruction
         val clean=Store.bool("removeFillers")
@@ -955,7 +1065,7 @@ class LadIme:InputMethodService() {
         trail=if(neural && Store.bool("fixRepairs"))RepairTrail() else null
         val fragments=Dictation.Fragments(voiceMode,clean && !neural && !instruction)
         val lang=Store.string("language","auto")
-        lastSpoken=""
+        lastSpoken=resume?.text?.trimStart().orEmpty()
         val id=++take
         val name=when(voiceMode){"auto"->"Авто";"manual"->"Вручную";else->"Буквально"}
         val batchName=if(model=="giga")"GigaAM v4 CTC" else "Whisper · "+lang.uppercase()
@@ -975,10 +1085,16 @@ class LadIme:InputMethodService() {
             if(bottom!=old)viewport.scrollTo(0,(bottom-viewport.height).coerceAtLeast(0))
         }
         voiceStatus=status
+        if(resume!=null)status.text=resume.text.takeLast(240)
         fun failure(reason:String) {
             if(id!=take)return
+            val saved=savePause()
             cancelVoice()
-            if(valid(e))say(reason)
+            if(valid(e)){
+                hidePanel()
+                if(saved)offerPause(reason)
+                if(extra.childCount==0)say(reason)
+            }
         }
         val polish=if(warm!=null) LiveCleanup(warm,Store.bool("spaces"),
             onText={text,final->if(id==take)voiceText(e,editor,text,final)},
@@ -1016,9 +1132,16 @@ class LadIme:InputMethodService() {
         polish?.start()
         val cap=VoiceInput(this,speech::partial,speech::complete,speech::finish,::failure)
         recording=cap
-        show(title,viewport,line(action("Готово",true){
-            if(id==take){title.text="Завершаю…";cap.finish()}
-        },action("Отменить"){if(id==take){cancelVoice();hidePanel();afterKey()}}))
+        val controls=mutableListOf<View>(action("Готово",true){
+            if(id==take && !pauseRequested){title.text="Завершаю…";cap.finish()}
+        })
+        if(!instruction && at!=null)controls.add(action("Пауза"){
+            if(id==take && !pauseRequested){
+                pauseRequested=true;title.text="Завершаю фразу…";cap.finish()
+            }
+        })
+        controls.add(action("Отменить"){if(id==take){cancelVoice();hidePanel();afterKey()}})
+        show(title,viewport,line(*controls.toTypedArray()))
         // Hold only the visible IME window, including pauses and the final decode.
         // A manual screen lock still ends the input session.
         window?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1036,6 +1159,7 @@ class LadIme:InputMethodService() {
         val source=if(gap)" $part" else part
         val changes=if(gap)approved.map{it.copy(start=it.start+1,end=it.end+1)} else approved
         val value=if(final)trail?.append(source,changes) ?: source else source
+        voicePreview=if(final)"" else value
         if(final && !overflow){
             if(transcript.length+value.length<=32000)transcript.append(value) else overflow=true
         }
@@ -1070,6 +1194,10 @@ class LadIme:InputMethodService() {
     }
     private fun completeVoice(e:FieldIO,editor:VoiceDraft){
         val validEnd=voiceCurrent(e,editor)
+        if(validEnd && pauseRequested && savePause()){
+            cancelVoice();hidePanel();offerPause()
+            return
+        }
         val empty=lastSpoken.isEmpty()
         val post=Store.bool("post",false) && !empty && voiceAutomatic
         val current=transcript.toString()
@@ -1156,6 +1284,7 @@ class LadIme:InputMethodService() {
         val e=io
         if(e!=null && currentInputConnection===e.ic)draft?.cancel()
         draft=null;trail=null;lastSpoken="";voiceStatus=null
+        voiceField=null;voicePreview="";pauseRequested=false
         instructionTarget=null;transcript=StringBuilder();overflow=false
     }
     override fun onUpdateSelection(oldSelStart:Int,oldSelEnd:Int,newSelStart:Int,newSelEnd:Int,candidatesStart:Int,candidatesEnd:Int){

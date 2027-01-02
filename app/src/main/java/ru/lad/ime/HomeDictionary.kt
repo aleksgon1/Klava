@@ -87,8 +87,7 @@ private fun Home.editEntry(old: Entry?, refresh: () -> Unit) {
         panel.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val word = field.text.toString().trim()
             val ru = lang.checkedRadioButtonId == 101
-            val alphabet = if (ru) "[А-Яа-яЁё]" else "[A-Za-z]"
-            if (word.length !in 1..48 || !Regex("$alphabet+(?:[-’']$alphabet+)*").matches(word)) {
+            if (!WordFile.valid(word, ru)) {
                 field.error = "Введите одно слово на выбранном языке, до 48 букв. Допускаются дефис и апостроф."
                 return@setOnClickListener
             }
@@ -173,6 +172,7 @@ internal fun Home.dictionary() {
         override fun afterTextChanged(s: Editable?) { limit = 24; refresh() }
     })
     body.addView(action("Добавить слово", true) { editEntry(null) { search.text.clear(); refresh() } }, params(14))
+    link("Перенос словаря", "Импорт и экспорт слов между Android и Windows") { transferWords() }
     body.addView(search, params(14))
     hint("Нажмите на слово, чтобы изменить его, передать в Android или удалить.")
     body.addView(results, params())

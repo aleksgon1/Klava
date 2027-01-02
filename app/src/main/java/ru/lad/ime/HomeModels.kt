@@ -17,6 +17,8 @@ internal data class HomeFileState(val busy: Boolean = false, val message: String
 
 /** Foreground-only, user-initiated operations. Rotation reattaches to the same in-memory state. */
 internal class HomeFiles(private val app: Context) {
+    // Only the checked spellings, in memory during the Android save dialog.
+    var pendingWords: List<String>? = null
     private val io = CoroutineScope(Dispatchers.IO.limitedParallelism(1) + SupervisorJob())
     val status = MutableStateFlow(HomeFileState())
     private fun start(title: String, work: suspend () -> HomeFileState) {

@@ -11,7 +11,9 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
@@ -680,6 +682,62 @@ class UiSmokeTest {
         await("full replacement restored") { Unit.takeIf { field.text.toString() == "До $old после" } }
     }
 
+    @Test fun layoutPreviewChangesOnlySelectedWords() = withKeyboard { _, field, other, keys ->
+        val input = "Ghbdtn, открой ПшеРги."
+        val original = "До $input После"
+        val ime = keys.context as LadIme
+        val silence = VoiceInput.Fixture(ShortArray(SpeechSegments.FRAME))
+        fun button(name: String) = keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+            it.isShown && it.isClickable && it.text.toString() == name
+        }
+        fun press(name: String) {
+            val item = await(name) { button(name) }
+            main { assertTrue(item.performClick()) }
+        }
+        try {
+            await("dictionary ready for layout conversion") { Store.predictor }
+            main {
+                field.setText(original)
+                field.setSelection(3, 3 + input.length)
+                // Even an unexpected fallback to recording must never open the microphone.
+                VoiceInput.testAudio = silence
+            }
+            instrumentation.waitForIdleSync()
+            await("mixed-language selection") {
+                ime.currentInputConnection?.getSelectedText(0)?.takeIf { it.toString() == input }
+            }
+            main {
+                assertTrue(keys.rootView.tree().first { it.isShown && it.contentDescription == "Диктовка" }.performClick())
+            }
+            press("Раскладка")
+            await("both words corrected in preview") {
+                keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+                    it.isShown && it.text.toString().endsWith("Привет, открой GitHub.")
+                }
+            }
+            press("Вернуть")
+            await("reverted just the first change") {
+                keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+                    it.isShown && it.text.toString().endsWith("Ghbdtn, открой GitHub.")
+                }
+            }
+            main {
+                assertEquals(original, field.text.toString())
+                assertFalse(silence.started)
+                checkScreenFlag(keys, false)
+            }
+            press("Применить")
+            await("verified partial correction") {
+                Unit.takeIf { field.text.toString() == "До Ghbdtn, открой GitHub. После" }
+            }
+            press("Отменить")
+            await("restore only the edited range") { Unit.takeIf { field.text.toString() == original } }
+            main { assertTrue(other.text.isEmpty()); assertFalse(silence.started) }
+        } finally {
+            main { VoiceInput.testAudio = null }
+        }
+    }
+
     @Test fun selectedTextGetsAPreviewBeforeTranslation() = previewSelection(false)
 
     @Test fun longSummaryKeepsDeadlinesAndCanBeUndone() = previewSelection(true)
@@ -819,6 +877,184 @@ class UiSmokeTest {
                 })
             } finally {
                 main {
+                    VoiceInput.testAudio = null
+                    for ((name, value) in previous)
+                        if (Store.string(name) != value) Store.set(name, value.ifEmpty { null })
+                }
+            }
+        }
+    }
+
+    @Test fun pauseAndResumeInlineKeepsBothTakesOnce() = exerciseResume(panel = false)
+
+    @Test fun pauseAndResumeNotesCommitsOnce() = exerciseResume(panel = true)
+
+    @Test fun interruptedNoteRetainsUnfinishedPreview() = exerciseResume(panel = true, interrupted = true)
+
+    /** Synthetic clips through the real decoder, with a different field between them. */
+    private fun exerciseResume(panel: Boolean, interrupted: Boolean = false) {
+        fun clip(name: String): VoiceInput.Fixture {
+            val wave = instrumentation.context.assets.open(name).use { it.readBytes() }
+            val pcm = ByteBuffer.wrap(wave).order(ByteOrder.LITTLE_ENDIAN)
+            check(pcm.getShort(20).toInt() == 1 && pcm.getShort(22).toInt() == 1)
+            check(pcm.getInt(24) == SpeechSegments.RATE && pcm.getShort(34).toInt() == 16)
+            check(wave.decodeToString(36, 40) == "data" && pcm.getInt(40) == wave.size - 44)
+            pcm.position(44)
+            // In the interruption test stop just before the silence detector finalizes
+            // the last segment. No action on the pause or done buttons flushes it.
+            val length = if (interrupted && name == "ru.wav") SpeechSegments.RATE * 44 / 10 else pcm.remaining() / 2
+            return VoiceInput.Fixture(ShortArray(length) { pcm.short })
+        }
+        val first = clip("ru.wav")
+        val second = clip("en.wav")
+        val prefix = "До записи. "
+        val suffix = " После записи."
+        val expected = listOf("сегодня", "хорошая", "погода", "давай", "пойдем", "гулять")
+        fun words(value: String): List<String> {
+            assertTrue(value.startsWith(prefix) && value.endsWith(suffix))
+            return Regex("\\p{L}+").findAll(value.removePrefix(prefix).removeSuffix(suffix)
+                .lowercase().replace('ё', 'е')).map { it.value }.toList()
+        }
+        withKeyboard { activity, other, field, keys ->
+            val ime = keys.context as LadIme
+            val settings = mapOf(
+                "voiceDelivery" to if (panel) "panel" else "inline", "streaming" to "true",
+                "punctuation" to "auto", "spaces" to "true", "voiceStyle" to "normal",
+                "voiceCommands" to "false", "post" to "false", "removeFillers" to "false",
+                "neuralCleanup" to "false", "learn" to "false"
+            )
+            val previous = settings.keys.associateWith { Store.string(it) }
+            var mutations = 0
+            val monitor = object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { mutations++ }
+                override fun afterTextChanged(s: Editable?) = Unit
+            }
+            fun button(name: String) = keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+                it.isShown && it.isClickable && it.text.toString() == name
+            }
+            fun enter(target: EditText) {
+                focus(activity, target)
+                await("active identified editor") {
+                    ime.currentInputEditorInfo?.takeIf {
+                        it.fieldId == target.id && Field.read(it).learn && target.hasFocus() &&
+                            ime.currentInputConnection?.getTextBeforeCursor(1030, 0)?.toString() ==
+                            target.text.substring(0, target.selectionStart)
+                    }
+                }
+                instrumentation.waitForIdleSync()
+            }
+            try {
+                main {
+                    for ((name, value) in settings) if (previous[name] != value) Store.set(name, value)
+                    // Trainer normally opts out of retaining drafts. Only the synthetic fields
+                    // created for this test opt in, and both have the same editor type.
+                    for (target in listOf(field, other)) {
+                        target.id = View.generateViewId()
+                        target.imeOptions = EditorInfo.IME_ACTION_NONE
+                    }
+                    field.setText(prefix + suffix)
+                    field.setSelection(prefix.length)
+                    field.addTextChangedListener(monitor)
+                    VoiceInput.testAudio = first
+                }
+                enter(field)
+                main {
+                    assertTrue(keys.rootView.tree().first { it.isShown && it.contentDescription == "Диктовка" }.performClick())
+                    assertTrue(first.started)
+                    checkScreenFlag(keys, true)
+                }
+                await("first clip delivered") { Unit.takeIf { first.delivered == first.samples.size } }
+                var unfinished = ""
+                val oldResume = if (interrupted) {
+                    Engines.worker.submit {}.get(30, java.util.concurrent.TimeUnit.SECONDS)
+                    instrumentation.waitForIdleSync()
+                    unfinished = await("pending note in IME panel") {
+                        keys.rootView.tree().filterIsInstance<TextView>().firstOrNull {
+                            it.isShown && it.text.contains("сегодня", true)
+                        }?.text?.toString()
+                    }
+                    null
+                } else {
+                    main { assertTrue(requireNotNull(button("Пауза")).performClick()); assertTrue(first.finished) }
+                    await("paused dictation", 25_000) { button("Продолжить") }
+                }
+                val held = main {
+                    checkScreenFlag(keys, interrupted)
+                    val content = field.text.toString()
+                    assertEquals(-1, BaseInputConnection.getComposingSpanStart(field.text))
+                    if (panel) {
+                        assertEquals(prefix + suffix, content)
+                        assertEquals(0, mutations)
+                    } else assertEquals(expected, words(content))
+                    // An identical surrounding string in another editor must not identify this one.
+                    other.setText(content)
+                    other.setSelection(field.selectionStart)
+                    VoiceInput.testAudio = second
+                    content
+                }
+                enter(other)
+                main {
+                    checkScreenFlag(keys, false)
+                    assertNull(button("Продолжить"))
+                    oldResume?.performClick()
+                    assertFalse(second.started)
+                    assertEquals(held, other.text.toString())
+                }
+                enter(field)
+                val resume = await("resume only in the original editor") { button("Продолжить") }
+                if (interrupted) {
+                    main {
+                        assertFalse(first.finished)
+                        assertEquals(0, mutations)
+                        assertTrue(requireNotNull(button("Готово")).performClick())
+                    }
+                    await("finish interrupted note once") {
+                        Unit.takeIf { field.text.toString() == prefix + unfinished + suffix }
+                    }
+                    main {
+                        assertFalse(second.started)
+                        assertEquals(1, mutations)
+                        assertEquals(held, other.text.toString())
+                        assertNull(button("Продолжить"))
+                        checkScreenFlag(keys, false)
+                    }
+                    return@withKeyboard
+                }
+                main {
+                    assertTrue(resume.performClick())
+                    assertTrue(second.started)
+                    assertEquals(held, field.text.toString())
+                    checkScreenFlag(keys, true)
+                }
+                await("second clip delivered") { Unit.takeIf { second.delivered == second.samples.size } }
+                main {
+                    if (panel) assertEquals(0, mutations)
+                    assertTrue(requireNotNull(button("Готово")).performClick())
+                    assertTrue(second.finished)
+                }
+                await("finish resumed dictation", 25_000) {
+                    Unit.takeIf { button("Готово") == null && field.text.toString() != held &&
+                        BaseInputConnection.getComposingSpanStart(field.text) == -1 }
+                }
+                instrumentation.waitForIdleSync()
+                main {
+                    val result = words(field.text.toString())
+                    assertEquals(expected, result.take(expected.size))
+                    // Neither clip contains a repeated word. Require distinct content from
+                    // both, without pinning the decoder to one English punctuation choice.
+                    val tail = result.drop(expected.size)
+                    assertTrue("Missing second clip", "weather" in tail && "walk" in tail)
+                    assertEquals(result.distinct(), result)
+                    if (panel) assertEquals("There must be exactly one note insertion", 1, mutations)
+                    assertEquals(held, other.text.toString())
+                    assertEquals(field.length() - suffix.length, field.selectionStart)
+                    assertNull(button("Продолжить"))
+                    checkScreenFlag(keys, false)
+                }
+            } finally {
+                main {
+                    field.removeTextChangedListener(monitor)
                     VoiceInput.testAudio = null
                     for ((name, value) in previous)
                         if (Store.string(name) != value) Store.set(name, value.ifEmpty { null })

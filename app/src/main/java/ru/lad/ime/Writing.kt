@@ -5,6 +5,7 @@ internal object Writing {
     val actions = linkedMapOf(
         "short" to ("Сократить" to "Сократи исходный текст, убери лишние слова и повторы. Сохрани важные подробности и смысл."),
         "fix" to ("Исправить" to "Исправь орфографию, пунктуацию и грамматику, не меняй стиль и смысл."),
+        "layout" to ("Раскладка" to ""),
         "gentle" to ("Смягчить" to "Перепиши вежливо и доброжелательно. Смягчи резкость без новых обещаний и без изменения просьбы."),
         "business" to ("Формально" to "Перепиши кратко в нейтральном деловом стиле. Не добавляй обращения, подписи и вступления."),
         "casual" to ("Проще" to "Перепиши естественным разговорным языком, просто и ясно."),
@@ -31,6 +32,7 @@ internal object Writing {
     fun highlights(text: String) = MeetingSummary.highlights(text)
 
     fun rewrite(text: String, action: String, instruction: String, generate: (String, Int) -> String): String? {
+        if (action == "layout") return text.takeIf { it.isNotBlank() && it.length <= 32000 }?.let(LayoutSwitch::fix)
         if (text.isBlank() || text.length > 32000 || markers.containsMatchIn(text + instruction)) return null
         if (action == "custom" && instruction.trim().length !in 1..300) return null
         if (action == "summary") return MeetingSummary.summarize(text, generate)

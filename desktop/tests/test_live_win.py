@@ -331,6 +331,70 @@ class LiveInputTests(unittest.TestCase):
         self.assertIsNone(self.ctrl.session)
         self.assertEqual(self.sent, ["Раз"])
 
+    def test_pause_resume_and_cancel_touch_only_new_phrases(self):
+        self.ctrl.start(self.field)
+        self.ctrl.session.say("Раз")
+        self.ctrl.popup.pause.click()
+        self.assertIsNone(self.ctrl.session)
+        self.assertTrue(self.ctrl.resume_prompt)
+        self.ctrl.bubble_clicked()
+        self.ctrl.session.say("два")
+        self.ctrl.session.say("два три")
+        self.assertEqual(self.document, "До Раз два три после")
+        self.ctrl.cancel()
+        self.assertEqual(self.document, "До Раз после")
+
+    def test_resume_after_focus_loss_verifies_field_and_previous_text(self):
+        original = self.field
+        self.ctrl.start(original)
+        self.ctrl.session.say("Первое.")
+        self.field = Target(1, 1, original.pid, object(), 1)
+        self.ctrl.ticks = 5
+        self.ctrl.poll()
+        self.assertIsNone(self.ctrl.session)
+        self.ctrl.resume()
+        self.assertIsNone(self.ctrl.session)
+        self.field = original
+        self.document = "До Меняли. после"
+        self.ctrl.resume()
+        self.assertIsNone(self.ctrl.session)
+        self.document = "До Первое. после"
+        self.ctrl.hotkey()
+        self.ctrl.session.say("Второе.")
+        self.ctrl.stop()
+        self.assertEqual(self.document, "До Первое. Второе. после")
+        self.assertEqual(self.ctrl.window.editor.toPlainText(), "")
+
+    def test_expired_or_unverified_range_never_resumes(self):
+        self.ctrl.start(self.field)
+        self.ctrl.session.say("Раз")
+        self.ctrl.pause()
+        self.ctrl.paused.expires = 0
+        self.ctrl.resume()
+        self.assertIsNone(self.ctrl.session)
+        self.ctrl.forget_pause()
+        self.api.live_pattern = lambda _: None
+        self.ctrl.start(self.field)
+        self.ctrl.session.say("Два")
+        self.ctrl.stop()
+        self.assertIsNone(self.ctrl.paused)
+        self.assertEqual(self.sent, ["Раз", "Два"])
+
+    def test_changed_field_does_not_trap_dictation_hotkey(self):
+        self.ctrl.start(self.field)
+        self.ctrl.session.say("Раз")
+        self.ctrl.pause()
+        self.selection = (0, 0)
+        self.ctrl.hotkey()
+        self.assertIsNone(self.ctrl.session)
+        self.assertIsNone(self.ctrl.paused)
+        self.assertEqual(self.sent, ["Раз"])
+        self.api.probe = lambda: self.field
+        self.ctrl.hotkey()
+        self.ctrl.session.say("Два ")
+        self.ctrl.stop()
+        self.assertEqual(self.document, "Два До Раз после")
+
     def test_equal_length_manual_change_prevents_undo(self):
         self.ctrl.start(self.field)
         self.ctrl.session.say("Наш")

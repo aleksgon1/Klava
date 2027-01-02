@@ -75,8 +75,13 @@ class Reviser {
     fun request(a:String,kind:String,instruction:String="",send:(String?,String)->Unit) {
         cancel()
         val writing=kind in Writing.actions && kind!="fix"
-        val limit=if(kind=="summary")32000 else if(writing)5000 else 1000
+        val limit=if(kind=="summary" || kind=="layout")32000 else if(writing)5000 else 1000
         if(a.isBlank() || a.length>limit){ send(null,"Выделите от 1 до $limit символов");return }
+        if(kind=="layout"){
+            val fixed=LayoutSwitch.fix(a)
+            send(fixed,if(fixed==a)"Изменений нет" else "")
+            return
+        }
         if(writing && !Models.ready("qwen")){send(null,"Добавьте Qwen в разделе «Модели»");return}
         val id=epoch
         running=true

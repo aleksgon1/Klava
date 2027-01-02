@@ -1,5 +1,7 @@
 # Клавдия для компьютера
 
+В [0.5.2 для Windows](../docs/0.5.2.md) можно продолжить диктовку после паузы, исправить одно слово свайпа, сменить раскладку выделенного текста, сверить правки и итоги с оригиналом и перенести личный словарь на Android.
+
 В [0.5.1](../docs/0.5.1.md) улучшены итоги длинной записи и отмена голосовой инструкции при загрузке модели.
 
 В [руководстве по 0.5.0 для Windows](../docs/0.5.0.md) описаны стили и голосовые команды, редактирование выделения по Ctrl + Alt + E, личный словарь и непрерывный свайп.
@@ -12,11 +14,11 @@
 
 ## Установка
 
-В [релизах Klava](https://github.com/aleksgon1/Klava/releases) выберите настольную версию и распакуйте архив целиком. Рядом с архивами публикуются контрольные суммы SHA-256. Распознавание и словари уже внутри. Для сокращения диктовки на Windows дополнительно скачайте [Qwen3, 1,1 ГБ](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.1/Qwen3-1.7B-Q4_K_M.gguf).
+В [релизах Klava](https://github.com/aleksgon1/Klava/releases) выберите настольную версию и распакуйте архив целиком. Рядом с архивами публикуются контрольные суммы SHA-256. Распознавание и словари уже внутри. Для сокращения диктовки на Windows дополнительно скачайте [Qwen3, 1,1 ГБ](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.2/Qwen3-1.7B-Q4_K_M.gguf).
 
 | Система | Архив | Запуск |
 | --- | --- | --- |
-| Windows 10/11 x64 | [Klavdia-0.5.1-Windows-x64.zip](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.1/Klavdia-0.5.1-Windows-x64.zip) | Откройте папку Klavdia и запустите Klavdia.exe |
+| Windows 10/11 x64 | [Klavdia-0.5.2-Windows-x64.zip](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.2/Klavdia-0.5.2-Windows-x64.zip) | Откройте папку Klavdia и запустите Klavdia.exe |
 | macOS 14+ на Apple Silicon | [Klavdia-0.3.4-macOS-arm64.zip](https://github.com/aleksgon1/Klava/releases/download/v0.3.4/Klavdia-0.3.4-macOS-arm64.zip) | Перенесите Klavdia.app в «Программы» и откройте его |
 | Linux x64, сборка на Ubuntu 24.04 | [Klavdia-0.3.4-Linux-x64.tar.gz](https://github.com/aleksgon1/Klava/releases/download/v0.3.4/Klavdia-0.3.4-Linux-x64.tar.gz) | После распаковки выполните `./Klavdia/Klavdia` |
 

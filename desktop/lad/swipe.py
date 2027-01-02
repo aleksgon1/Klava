@@ -10,6 +10,7 @@ import struct
 import numpy as np
 
 from .forms import FormIndex
+from .gesture import Choice
 from .language import Language
 
 
@@ -145,6 +146,10 @@ class Swipe:
     def decode(self, points: list[tuple[float, float]],
                centers: dict[str, tuple[float, float]], *, context="", personal=None) -> list[str]:
         """Rank up to three distinct words for a complete gesture."""
+        return [c.word for c in self.ranked(points, centers, context=context, personal=personal, limit=3)]
+
+    def ranked(self, points, centers, *, context="", personal=None, limit=10) -> list[Choice]:
+        """Expose the path score for phrase decoding. Run the geometry network just once."""
         if not 2 <= len(points) <= 8192:
             return []
         gesture = np.asarray(points, dtype=np.float32)
@@ -213,13 +218,14 @@ class Swipe:
                 scores[i] += .52 * suggest(word)
             if word in personal:
                 scores[i] += personal[word][1]
-        result = []
+        result, seen = [], set()
         for i in np.argsort(-scores):
             word = words[i]
             if word in personal:
                 word = personal[word][0]
-            if features[i, 15] <= 1.55 and word not in result:
-                result.append(word)
-                if len(result) == 3:
+            if features[i, 15] <= 1.55 and word not in seen:
+                seen.add(word)
+                result.append(Choice(word, float(scores[i]), float(features[i, 15])))
+                if len(result) == limit:
                     break
         return result

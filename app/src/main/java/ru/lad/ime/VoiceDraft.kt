@@ -24,6 +24,16 @@ class VoiceDraft(private val field: FieldIO, val deferred: Boolean = false) {
     val panelTail: String get() = buffer.substring((buffer.length - 240).coerceAtLeast(0))
     val selected = confirmed?.selected?.isNotEmpty() ?: hasSelection()
 
+    // Detach the last visible hypothesis without deleting or committing it again.
+    // A reconnect is allowed only when the new connection reports this exact span.
+    internal fun freeze(): Pair<Span, String>? {
+        val at = expected ?: return null
+        if (selected || stale || editing) return null
+        val visible = partial
+        partial = ""
+        return at to visible
+    }
+
     private fun hasSelection() =
         runCatching { !ic.getSelectedText(0).isNullOrEmpty() }.getOrDefault(true)
 

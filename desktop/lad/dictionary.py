@@ -1,10 +1,13 @@
 """User-visible, per-installation personal dictionary controls for Windows."""
-from PySide6.QtCore import QEvent, QObject, Qt
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QIODevice, QObject, QSaveFile, Qt
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import (QCheckBox, QDialog, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QLineEdit, QListWidget,
+                               QListWidgetItem, QPushButton, QVBoxLayout)
 
 from .ui import label, row
+from .word_file import MAX_BYTES, decode_words, encode_words
 
 
 class EditorLearning(QObject):
@@ -70,6 +73,76 @@ class EditorLearning(QObject):
             self.personal.learn(word)
 
 
+class WordTransferDialog(QDialog):
+    """A read-only preview until the user accepts the checked spellings."""
+    def __init__(self, parent, words, importing):
+        super().__init__(parent)
+        self.setObjectName("home")
+        self.setWindowTitle("Импорт слов" if importing else "Экспорт слов")
+        self.resize(505, 435)
+        self.previous = {}
+        box = QVBoxLayout(self)
+        box.setContentsMargins(16, 16, 16, 16)
+        info = label("Выберите записи. Замены требуют подтверждения." if importing else
+                     "В открытом файле TXT будут только выбранные ручные записи. "
+                     "История ввода, замены и частоты останутся на компьютере.", "hint")
+        info.setWordWrap(True)
+        box.addWidget(info)
+        self.items = QListWidget()
+        self.items.setAccessibleName("Выбор слов для переноса")
+        same = 0
+        for word in words:
+            key = word.lower()
+            old = self.previous[key] = parent.data.rules.get(key)
+            caption = word
+            if importing and old == (word, 2) and key in parent.data.manual:
+                same += 1
+                continue
+            if importing:
+                if old is None:
+                    caption += "   ·   Новое слово"
+                elif old[0] == word:
+                    caption += "   ·   Сохранить вручную"
+                elif old[0].lower() == key:
+                    caption += "   ·   Заменит «" + old[0] + "»"
+                else:
+                    caption += "   ·   Заменит правило «" + key + " → " + old[0] + "»"
+            item = QListWidgetItem(caption)
+            item.setToolTip(caption)
+            item.setData(Qt.UserRole, word)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Unchecked if importing and old else Qt.Checked)
+            self.items.addItem(item)
+        self.items.setWordWrap(True)
+        box.addWidget(self.items, 1)
+        if same:
+            box.addWidget(label(f"Уже в словаре — {same}. Эти слова останутся без изменений.", "hint"))
+        self.confirm = QPushButton("Импортировать" if importing else "Сохранить в файл")
+        self.confirm.setObjectName("confirm")
+        self.confirm.clicked.connect(self.accept)
+        self.confirm.setAutoDefault(False)
+        cancel = QPushButton("Отмена")
+        cancel.clicked.connect(self.reject)
+        cancel.setDefault(True)
+        line = row()
+        self.summary = label("")
+        line.addWidget(self.summary, 1)
+        line.addWidget(cancel)
+        line.addWidget(self.confirm)
+        box.addLayout(line)
+        self.items.itemChanged.connect(self.update_count)
+        self.update_count()
+
+    def selected(self):
+        return [self.items.item(i).data(Qt.UserRole) for i in range(self.items.count())
+                if self.items.item(i).checkState() == Qt.Checked]
+
+    def update_count(self):
+        size = len(self.selected())
+        self.summary.setText(f"Выбрано — {size}")
+        self.confirm.setEnabled(bool(size))
+
+
 class DictionaryDialog(QDialog):
     def __init__(self, personal, parent):
         super().__init__(parent)
@@ -85,7 +158,7 @@ class DictionaryDialog(QDialog):
             QListWidget::item:selected { background: #285855; }
             QPushButton#confirm { background: #61ebc6; color: #10231f; padding: 8px 14px; }
         """)
-        self.resize(570, 525)
+        self.resize(570, 568)
         box = QVBoxLayout(self)
         box.setSpacing(10)
         box.setContentsMargins(20, 20, 20, 18)
@@ -100,8 +173,7 @@ class DictionaryDialog(QDialog):
         box.addWidget(self.enabled)
         box.addWidget(self.learning)
         intro = label("После двух одинаковых исправлений Клавдия запомнит замену. "
-                      "Слова, частоты и средние смещения клавиш хранятся в настройках "
-                      "только на этом компьютере.", "hint")
+                      "Между Android и Windows можно переносить вручную добавленные слова.", "hint")
         intro.setWordWrap(True)
         box.addWidget(intro)
         entry = row()
@@ -130,6 +202,15 @@ class DictionaryDialog(QDialog):
         self.items.currentItemChanged.connect(self.selection)
         self.items.itemDoubleClicked.connect(self.copy_item)
         box.addWidget(self.items, 1)
+        transfer = row()
+        self.export_button = QPushButton("Экспорт слов…")
+        self.import_button = QPushButton("Импорт слов…")
+        self.export_button.clicked.connect(self.export_words)
+        self.import_button.clicked.connect(self.import_words)
+        for button in self.export_button, self.import_button:
+            button.setAutoDefault(False)
+            transfer.addWidget(button)
+        box.addLayout(transfer)
         footer = row()
         self.clear = QPushButton("Очистить всё")
         self.clear.clicked.connect(self.erase)
@@ -142,6 +223,60 @@ class DictionaryDialog(QDialog):
             footer.addWidget(btn)
         box.addLayout(footer)
         self.refresh()
+
+    def export_words(self):
+        words = self.data.exportable()
+        if not words:
+            self.status.setText("Добавьте отдельное слово в правом поле. Для старой записи "
+                                "дважды нажмите на неё и сохраните слово заново.")
+            return
+        preview = WordTransferDialog(self, words, False)
+        try:
+            if not preview.exec():
+                return
+            chosen = preview.selected()
+            dest, _ = QFileDialog.getSaveFileName(self, "Сохранить словарь",
+                                                  "Klavdia-words.txt", "Словарь Клавдии (*.txt)")
+            if not dest:
+                return
+            out = QSaveFile(dest)
+            data = encode_words(chosen)
+            if (not out.open(QIODevice.WriteOnly) or out.write(data) != len(data)
+                    or not out.commit()):
+                self.status.setText("Не удалось сохранить файл. Проверьте выбранную папку.")
+                return
+            self.status.setText(f"Сохранено слов — {len(chosen)}. Перенесите файл на второе устройство.")
+        finally:
+            preview.deleteLater()
+
+    def import_words(self):
+        source, _ = QFileDialog.getOpenFileName(self, "Открыть словарь", "",
+                                                "Словарь Клавдии (*.txt);;Все файлы (*)")
+        if not source:
+            return
+        try:
+            with Path(source).open("rb") as stream:
+                words = decode_words(stream.read(MAX_BYTES + 1))
+            preview = WordTransferDialog(self, words, True)
+            try:
+                if not preview.items.count():
+                    self.status.setText("Все слова из файла уже есть в словаре.")
+                    return
+                if not preview.exec():
+                    return
+                chosen = preview.selected()
+                self.data.import_words(chosen, preview.previous)
+            finally:
+                preview.deleteLater()
+        except (OSError, UnicodeError):
+            self.status.setText("Не удалось перенести слова. Проверьте файл и доступ к словарю.")
+            return
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        self.search.clear()
+        self.refresh()
+        self.status.setText(f"Импортировано слов — {len(chosen)}.")
 
     def configure(self):
         self.learning.setEnabled(self.enabled.isChecked())
@@ -169,6 +304,8 @@ class DictionaryDialog(QDialog):
             if count == 2:
                 used.add(value.lower())
             caption = value if key == value.lower() else f"{key}  →  {value}"
+            if key in self.data.manual:
+                caption += "   ·   вручную"
             if count == 1:
                 caption += "   ·   1 из 2"
             if query in caption.lower():

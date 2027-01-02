@@ -201,9 +201,13 @@ class PersonalTests(unittest.TestCase):
 
     def test_single_and_multi_word_continuous_gestures(self):
         self.stroke("привет мир")
-        self.assertEqual(self.out, ["привет "])
+        # Both words remain available for correction until Space confirms
+        # them in one insertion. No external backspaces are required.
+        self.assertEqual(self.out, [])
+        self.assertEqual(self.k._pending_gesture(), "привет мир")
         self.assertEqual(self.k._candidates[0], "мир")
         self.tap(" ")
+        self.assertEqual(self.out, ["привет мир "])
         self.k.clear_candidates()
         self.stroke("как у тебя дела ", steps=18)
         self.assertEqual(self.out[-1], "как у тебя дела ")

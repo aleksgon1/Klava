@@ -172,6 +172,16 @@ class WindowsLive(AppendLive):
             raise RuntimeError(_MOVED)
         return span
 
+    def can_resume(self):
+        """Check the original field and range without selecting or typing."""
+        if not self.text or not self.backend.same_target(self.target):
+            return False
+        try:
+            return self._span() is not None
+        except Exception:
+            # A UIA range can expire while the app is in the background.
+            return False
+
     def update(self, text):
         if text == self.text:
             return

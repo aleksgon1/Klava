@@ -93,6 +93,38 @@ class PredictTest {
         }
     }
 
+    @Test fun laterWordsResolveAmbiguityButCannotOverrideAClearPath() {
+        val model = PredictModel(asset("predict/ru.bin").inputStream())
+        fun score(tail: String, gap: Float = .2f): List<List<String>> {
+            val rows = listOf(listOf(SwipeScore("свет", gap), SwipeScore("счёт", 0f))) +
+                tail.split(" ").map { listOf(SwipeScore(it, 0f)) }
+            return PredictGesture.decode(rows.size, "", { rows[it] }) { left, _ ->
+                val ctx = if (left.isEmpty()) null else model.infer(left)
+                val f: (String) -> Float = { ctx?.relevance(it) ?: 0f }
+                f
+            }
+        }
+        assertEquals(listOf("счёт", "свет"), score("за ужин").first())
+        assertEquals(listOf("свет", "в", "квартире"), score("в квартире").map { it.first() })
+        assertEquals("свет", score("за ужин", 8f).first().first())
+        assertTrue(PredictGesture.decode(2, "", {
+            if (it == 0) listOf(SwipeScore("свет", 1f)) else emptyList()
+        }) { _, _ -> { _ -> 0f } }.isEmpty())
+    }
+
+    @Test fun alternateLayoutRequiresRealWordsAndDoesNotReplaceClearNativeStrokes() {
+        assertTrue("привет" in predictor.suggest("ghbdtn", "", false, empty, "normal"))
+        assertTrue("GitHub" in predictor.suggest("ПшеРги", "", true, empty, "normal"))
+        assertTrue(predictor.suggest("ghbdtn", "", false, empty, "private").isEmpty())
+        for (split in listOf(false, true)) {
+            val map = keys(true, split)
+            val parts = listOf("открой", "пшерги", "завтра").map { SwipePart(trace(it, map), map) }
+            val words = predictor.swipeChoices(parts, "", true, empty, "normal") { emptyMap() }
+            assertEquals("split=$split $words", listOf("открой", "GitHub", "завтра"), words.map { it.first() })
+            assertTrue(words.all { it.size in 1..3 })
+        }
+    }
+
     @Test fun grayContinuationUsesThePersonalPhraseFirst() {
         assertEquals("как дела", predictor.phrase("Привет ", true, empty, "chat", empty, "как"))
         assertEquals("как работа", predictor.phrase("Привет ", true, empty, "chat", mapOf("как работа" to 2), "как"))

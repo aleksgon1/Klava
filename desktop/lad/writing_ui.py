@@ -2,12 +2,14 @@
 from threading import Thread
 
 from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QColor, QTextCursor
 from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGridLayout, QLabel,
-                               QPlainTextEdit, QPushButton, QVBoxLayout)
+                               QPlainTextEdit, QPushButton, QTextEdit, QVBoxLayout)
 
 from .audio import Session
+from .edit_inspection import EditInspection
 from .ui import Switch, label, row
-from .writing import ACTIONS, STYLES, rewrite
+from .writing import ACTIONS, STYLES, rewrite, summary_sources
 
 
 def control(text, callback):
@@ -76,6 +78,50 @@ class Preferences(QDialog):
         layout.addWidget(done)
 
 
+class Preview(QPlainTextEdit):
+    """Plain text only. No user text is ever interpreted as a link or markup."""
+    activated = Signal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.setReadOnly(True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.links(False)
+
+    def links(self, enabled):
+        self.linked = enabled
+        self.viewport().setCursor(Qt.PointingHandCursor if enabled else Qt.IBeamCursor)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if self.linked and event.button() == Qt.LeftButton and not self.textCursor().hasSelection():
+            cursor = self.cursorForPosition(event.position().toPoint())
+            if self.cursorRect(cursor).top() <= event.position().y() <= self.cursorRect(cursor).bottom():
+                self.activated.emit(cursor.blockNumber())
+
+    def mark(self, text, start, end, *, original=False):
+        self.setPlainText(text)
+
+        def position(i):
+            # Qt counts UTF-16 code units and normalizes CRLF to a single block separator.
+            return len(text[:i].replace("\r\n", "\n").encode("utf-16-le", "surrogatepass")) // 2
+
+        first = position(start)
+        cursor = self.textCursor()
+        cursor.setPosition(first)
+        self.setTextCursor(cursor)
+        self.centerCursor()
+        if start == end:
+            self.setExtraSelections([])
+            return
+        cursor.setPosition(position(end), QTextCursor.KeepAnchor)
+        highlight = QTextEdit.ExtraSelection()
+        highlight.cursor = cursor
+        highlight.format.setBackground(QColor("#77374b" if original else "#155d53"))
+        highlight.format.setForeground(QColor("#ffffff"))
+        self.setExtraSelections([highlight])
+
+
 class WritingPanel(QFrame):
     """A preview never takes focus away from the selected document."""
     completed = Signal(int, str, str)
@@ -106,30 +152,53 @@ class WritingPanel(QFrame):
         bar.addWidget(self.title, 1)
         bar.addWidget(control("Закрыть", self.dismiss))
         layout.addLayout(bar)
-        self.preview = QPlainTextEdit()
-        self.preview.setReadOnly(True)
-        self.preview.setFocusPolicy(Qt.NoFocus)
+        self.original = Preview()
+        self.original.setFixedHeight(100)
+        self.original.setAccessibleName("Исходный текст")
+        layout.addWidget(self.original)
+        self.preview = Preview()
+        self.preview.activated.connect(self.show_source)
+        self.preview.setAccessibleName("Предлагаемый вариант")
         self.preview.setFixedHeight(135)
         layout.addWidget(self.preview)
         self.message = label("", "hint")
         self.message.setWordWrap(True)
         self.message.setMinimumHeight(34)
         layout.addWidget(self.message)
-        grid = QGridLayout()
+        self.actions = QFrame()
+        grid = QGridLayout(self.actions)
+        grid.setContentsMargins(0, 0, 0, 0)
         self.items = {}
         for i, (key, (name, _)) in enumerate(ACTIONS.items()):
             button = control(name, lambda _, k=key: self.run(k))
-            grid.addWidget(button, i // 3, i % 3)
+            span = 3 if i == len(ACTIONS) - 1 and i % 3 == 0 else 1
+            grid.addWidget(button, i // 3, i % 3, 1, span)
             self.items[key] = button
-        layout.addLayout(grid)
+        layout.addWidget(self.actions)
+        self.tools = QFrame()
+        bar = row()
+        self.tools.setLayout(bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        self.previous = control("‹", lambda: self.browse(-1))
+        self.previous.setAccessibleName("Предыдущая правка")
+        self.next = control("›", lambda: self.browse(1))
+        self.next.setAccessibleName("Следующая правка")
+        for arrow in (self.previous, self.next):
+            arrow.setMinimumWidth(44)
+        self.index = label("")
+        self.restore = control("Вернуть фрагмент", self.toggle_change)
+        for item in (self.previous, self.index, self.next, self.restore):
+            bar.addWidget(item, int(item is self.restore))
+        layout.addWidget(self.tools)
         tail = row()
-        self.back = control("Исходный текст", self.reset)
+        self.back = control("Исходный текст", self.go_back)
         self.apply_button = control("Применить", self.apply)
         self.apply_button.setObjectName("apply")
         tail.addWidget(self.back)
         tail.addWidget(self.apply_button)
         layout.addLayout(tail)
         self.setFixedWidth(410)
+        self.clear_inspection()
 
     def present(self, text, anchor, valid, writer, action=None):
         self.dismiss()
@@ -147,11 +216,89 @@ class WritingPanel(QFrame):
             self.run(action)
 
     def reset(self):
+        self.clear_inspection()
         self.output = ""
         self.title.setText("ИИ-редактор")
         self.preview.setPlainText(self.source)
         self.message.setText("Выберите действие или нажмите «Голосом» и продиктуйте правку.")
         self.busy(False)
+
+    def clear_inspection(self):
+        self.action = ""
+        self.inspection = None
+        self.refs = []
+        self.source_open = False
+        self.position = 0
+        self.original.setExtraSelections([])
+        self.original.clear()
+        self.original.hide()
+        self.tools.hide()
+        self.actions.show()
+        self.preview.links(False)
+        self.preview.setExtraSelections([])
+        self.preview.setFixedHeight(135)
+        self.back.setText("Исходный текст")
+
+    def show_source(self, index):
+        if not self.check():
+            self.dismiss()
+            return
+        if not 0 <= index < len(self.refs):
+            return
+        self.source_open = True
+        ref = self.refs[index]
+        self.summary_scroll = self.preview.verticalScrollBar().value()
+        self.title.setText(f"Пункт {index + 1} · Абзац {ref.paragraph}")
+        self.preview.links(False)
+        self.preview.mark(self.source, ref.start, ref.end)
+        self.message.setText("Выделенная фраза вошла в итоги. Сверьте её с соседними предложениями.")
+        self.back.setText("‹ К итогам")
+        self.apply_button.setEnabled(False)
+        self.expiry.start()
+
+    def show_summary(self):
+        self.source_open = False
+        self.actions.hide()
+        self.title.setText("Итоги")
+        self.preview.setFixedHeight(260)
+        self.preview.setExtraSelections([])
+        self.preview.setPlainText(self.output)
+        self.preview.links(True)
+        self.message.setText("Нажмите на пункт, чтобы увидеть его в исходной записи.")
+        self.back.setText("Исходный текст")
+        self.busy(False)
+
+    def go_back(self):
+        if self.source_open:
+            self.show_summary()
+            self.preview.verticalScrollBar().setValue(self.summary_scroll)
+        else:
+            self.reset()
+
+    def browse(self, step):
+        if not self.check():
+            self.dismiss()
+            return
+        if not self.inspection:
+            return
+        count = len(self.inspection.changes)
+        self.position = (self.position + step) % count
+        edit = self.inspection.changes[self.position]
+        self.output, start, end = self.inspection.render(self.position)
+        self.original.mark(self.source, edit.start, edit.end, original=True)
+        self.preview.mark(self.output, start, end)
+        restored = self.position in self.inspection.reverted
+        self.restore.setText("Повторить правку" if restored else "Вернуть фрагмент")
+        self.index.setText(f"{self.position + 1} / {count}")
+        self.previous.setVisible(count > 1)
+        self.next.setVisible(count > 1)
+        self.message.setText("Сверху исходный текст, снизу итог. До применения текст в поле не меняется.")
+        self.busy(False)
+
+    def toggle_change(self):
+        if self.inspection:
+            self.inspection.toggle(self.position)
+            self.browse(0)
 
     def busy(self, state):
         self.expiry.start()
@@ -177,9 +324,10 @@ class WritingPanel(QFrame):
             self.message.setText("Распознаю инструкцию…")
             return
         ctrl = self.owner
-        if not ctrl.valid_size(ctrl.model_path):
+        if action != "layout" and not ctrl.valid_size(ctrl.model_path):
             self.message.setText("В главном окне нажмите «Выбрать Qwen…» и укажите файл модели.")
             return
+        self.action = action
         if action == "custom" and not instruction:
             if self.draining is not None or ctrl.session is not None:
                 self.message.setText("Микрофон освобождается. Повторите через секунду.")
@@ -194,26 +342,27 @@ class WritingPanel(QFrame):
             self.busy(True)
             self.audio.start()
             return
-        self.title.setText(ACTIONS[action][0] + " · Qwen")
+        self.title.setText(ACTIONS[action][0] + ("" if action == "layout" else " · Qwen"))
         self.message.setText("Готовлю вариант на этом устройстве…")
         self.busy(True)
         self.sequence += 1
         job = self.sequence
-        text = self.source if action == "summary" else ctrl.personal.apply(self.source)
-        lease = self.lease = ctrl.models.editor(ctrl.model_path)
+        text = self.source if action in ("summary", "layout") else ctrl.personal.apply(self.source)
+        lease = self.lease = None if action == "layout" else ctrl.models.editor(ctrl.model_path)
 
         def work():
             value = error = ""
             try:
-                if not lease.warmup():
+                if lease and not lease.warmup():
                     raise ValueError("Не удалось загрузить Qwen.")
-                value = rewrite(text, action, instruction, lease.generate)
+                value = rewrite(text, action, instruction, lease.generate if lease else None)
             except ValueError as exc:
                 error = str(exc)
             except Exception:
                 error = "Не удалось завершить правку."
             finally:
-                lease.close()
+                if lease:
+                    lease.close()
             if job == self.sequence:
                 self.completed.emit(job, value, error)
         Thread(target=work, daemon=True, name="Klavdia preview").start()
@@ -258,6 +407,19 @@ class WritingPanel(QFrame):
             return
         self.output = value
         self.preview.setPlainText(value or self.source)
+        if value and value != self.source:
+            if self.action == "summary":
+                self.refs = summary_sources(self.source, value)
+                if self.refs:
+                    self.show_summary()
+                    return
+            else:
+                self.inspection = EditInspection(self.source, value, layout=self.action == "layout")
+                self.actions.hide()
+                self.original.show()
+                self.tools.show()
+                self.browse(0)
+                return
         note = "Проверьте имена, даты и числа перед заменой."
         if self.title.text().startswith("Итоги"):
             note = "Ключевые фразы из исходной записи. Проверьте, все ли решения учтены."
@@ -265,7 +427,9 @@ class WritingPanel(QFrame):
         self.busy(False)
 
     def apply(self):
-        if self.output and self.check():
+        if self.source_open:
+            return
+        if self.output and self.output != self.source and self.check():
             try:
                 self.writer(self.output)
             except Exception:
@@ -286,5 +450,6 @@ class WritingPanel(QFrame):
             self.release()
         self.valid = self.writer = None
         self.source = self.output = ""
+        self.clear_inspection()
         self.preview.clear()
         self.message.clear()

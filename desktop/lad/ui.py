@@ -208,6 +208,10 @@ class Window(QWidget):
         self.abort.hide()
         self.abort.clicked.connect(self.cancel.emit)
         QShortcut(QKeySequence("Escape"), self, activated=self.cancel.emit)
+        self.pause = QPushButton("Пауза")
+        self.pause.setToolTip("Приостановить диктовку на срок до пяти минут")
+        self.pause.hide()
+        controls.addWidget(self.pause)
         controls.addWidget(self.shortcut)
         controls.addWidget(self.abort)
         root.addLayout(controls)
@@ -300,6 +304,8 @@ class Window(QWidget):
         self.action.setEnabled(True)
         self.shortcut.setHidden(active)
         self.abort.setVisible(active)
+        self.pause.setVisible(active and sys.platform == "win32")
+        self.pause.setEnabled(True)
         self.editor.setReadOnly(active)
         self.fillers.setEnabled(not active)
         if sys.platform == "win32":
@@ -355,10 +361,14 @@ class Bubble(QWidget):
         if not draggable:
             self.preview.setFixedWidth(236)
         self.abort = button("close", "Отменить")
-        for w in (self.mic, self.abort):
+        self.pause = QPushButton("Пауза")
+        self.pause.setToolTip("Приостановить диктовку")
+        self.pause.hide()
+        for w in (self.mic, self.abort, self.pause):
             w.setFocusPolicy(Qt.NoFocus)
         self.bar.addWidget(self.mic)
         self.bar.addWidget(self.preview, 1 if draggable else 0)
+        self.bar.addWidget(self.pause)
         self.bar.addWidget(self.abort)
         if draggable:
             self.card.setCursor(Qt.OpenHandCursor)
@@ -458,6 +468,9 @@ class Bubble(QWidget):
         self.live, self.point = live, anchor
         self.preview.setVisible(live)
         self.abort.setVisible(live)
+        self.abort.setToolTip("Отменить диктовку")
+        self.pause.setVisible(live and self.draggable)
+        self.pause.setEnabled(True)
         self.mic.setEnabled(True)
         self.mic.setIcon(icon("stop" if live else "mic", INK))
         self.mic.setProperty("active", live)
@@ -482,6 +495,15 @@ class Bubble(QWidget):
                 y = anchor.y() - self.height() - 32
             self.move(x, max(region.top(), y))
         self.show()
+
+    def offer_resume(self, anchor):
+        self.show_at(anchor, True)
+        self.pause.hide()
+        self.mic.setIcon(icon("mic", INK))
+        self.mic.setAccessibleName("Продолжить диктовку")
+        self.mic.setToolTip("Продолжить диктовку в этом поле")
+        self.abort.setToolTip("Завершить паузу и оставить текст")
+        self.preview.setText("Пауза · Продолжить диктовку")
 
     def update_text(self, text):
         self.preview.setText(self.preview.fontMetrics().elidedText(

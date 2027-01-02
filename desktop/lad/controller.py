@@ -1,5 +1,6 @@
 """Connect dictation to the local editor or one specific, verified external field."""
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
@@ -22,6 +23,34 @@ from .writing_ui import Preferences, WritingPanel
 from .warm import WarmModels
 from .targets import create_backend
 from .ui import Bubble, COMBO, Window
+
+
+def continuation(before, after):
+    if not before or not after:
+        return before or after
+    gap = not (before[-1].isspace() or after[0].isspace() or before[-1] in "([«/-"
+               or after[0] in ".,?!:;)/»")
+    return before + (" " if gap else "") + after
+
+
+@dataclass(repr=False)
+class PausedVoice:
+    text: str
+    target: object
+    live: object
+    draft: object
+    revision: int
+    expires: float
+
+    def matches(self):
+        if monotonic() >= self.expires:
+            return False
+        if self.live:
+            return self.live.text == self.text and self.live.can_resume()
+        editor = self.draft.editor
+        cursor = editor.textCursor()
+        return (editor.document().revision() == self.revision and
+                not cursor.hasSelection() and cursor.position() == self.draft.end)
 
 
 class Draft:
@@ -75,6 +104,11 @@ class Controller(QObject):
         self.popup = Bubble(settings=self.settings)
         self.keyboard = self.engine = self.session = self.draft = None
         self.live = self.live_error = None
+        self.paused = None
+        self.pausing = self.resume_prompt = False
+        self.prior = ""
+        self.expiry = QTimer(self, singleShot=True, interval=300000)
+        self.expiry.timeout.connect(self.forget_pause)
         self.stopping = False
         self.target = self.candidate = self.keys_target = None
         self.quitting = self.combo_down = False
@@ -88,6 +122,7 @@ class Controller(QObject):
             w.hint.setText(self.home_hint)
             w.mic.setToolTip("Щёлкните в поле ввода. Микрофон можно перетащить мышью.")
         w.action.clicked.connect(self.toggle_local)
+        w.pause.clicked.connect(self.pause)
         w.cancel.connect(self.cancel)
         w.closing.connect(self.exit)
         w.editor.clicked.connect(self.local_mic)
@@ -127,6 +162,7 @@ class Controller(QObject):
             w.editor.document().contentsChange.connect(lambda _pos, _removed, added: self.on_input(added))
         self.popup.mic.clicked.connect(self.bubble_clicked)
         self.popup.abort.clicked.connect(self.cancel)
+        self.popup.pause.clicked.connect(self.pause)
         if not self.backend.available:
             self.key = QShortcut(QKeySequence("Ctrl+Alt+D"), w, activated=self.toggle_local)
         self.tray = None
@@ -404,6 +440,7 @@ class Controller(QObject):
     def hide_popup(self):
         self.popup.hide()
         self.candidate = None
+        self.resume_prompt = False
 
     def local_mic(self):
         if self.window.mic.isChecked() and not self.session:
@@ -452,6 +489,18 @@ class Controller(QObject):
                     elif not self.stopping:
                         self.popup.update_text(f"Слушаю · {w.timer.text()}")
             return
+        if self.paused and self.ticks % 12 == 0:
+            p = self.paused
+            if monotonic() >= p.expires or (not p.target and not p.matches()):
+                self.forget_pause()
+            elif p.target:
+                if not self.backend.same_target(p.target):
+                    if self.resume_prompt:
+                        self.hide_popup()
+                elif not self.resume_prompt and not self.popup.pointer_down and p.matches():
+                    self.show_resume()
+                elif self.resume_prompt and not p.matches():
+                    self.hide_popup()
         if self.review and self.review.isVisible():
             if self.review.underMouse():
                 self.review.timeout.start()
@@ -482,8 +531,14 @@ class Controller(QObject):
     def hotkey(self):
         if self.session:
             self.stop()
+        elif self.paused and self.paused.target and self.backend.same_target(self.paused.target):
+            if self.paused.matches():
+                self.resume()
+            else:
+                self.forget_pause()
+                self.notify("Текст или курсор изменился. Для новой записи снова нажмите Ctrl + Alt + D.")
         elif self.window.isActiveWindow():
-            self.start()
+            self.toggle_local()
         else:
             field = self.backend.probe()
             if field:
@@ -495,6 +550,8 @@ class Controller(QObject):
     def bubble_clicked(self):
         if self.session:
             self.stop()
+        elif self.resume_prompt:
+            self.resume()
         elif self.candidate:
             if self.backend.same_target(self.candidate):
                 self.start(self.candidate)
@@ -508,13 +565,88 @@ class Controller(QObject):
     def toggle_local(self):
         if self.session:
             self.stop()
+        elif self.paused and not self.paused.target:
+            self.resume()
         else:
             if not self.window.isVisible():
                 self.restore()
             self.start()
 
-    def start(self, target=None):
+    def pause(self):
+        if self.session and not self.stopping:
+            self.pausing = True
+            self.stop()
+
+    def forget_pause(self):
+        self.expiry.stop()
+        if self.resume_prompt:
+            self.hide_popup()
+        if self.paused and not self.paused.target and not self.session:
+            self.window.recording(False)
+            self.window.abort.setText(" Отмена")
+            self.window.abort.setToolTip("Отменить диктовку (Esc)")
+        self.paused = None
+        if not self.session:
+            self.window.hint.setText(self.home_hint)
+
+    def show_resume(self):
+        p = self.paused
+        if not p or not p.matches():
+            return
+        if p.target:
+            self.candidate = p.target
+            self.resume_prompt = True
+            self.popup.offer_resume(QPoint(p.target.x, p.target.y))
+        else:
+            w = self.window
+            w.action.setText(" Продолжить")
+            w.action.setToolTip("Продолжить с последнего слова")
+            w.action.setAccessibleName(w.action.toolTip())
+            w.abort.setVisible(True)
+            w.abort.setText(" Закрыть")
+            w.abort.setToolTip("Завершить паузу и оставить текст")
+            w.shortcut.hide()
+
+    def resume(self):
+        p = self.paused
+        if not p or self.session:
+            return
+        if not p.matches() or (not p.target and not self.window.isActiveWindow()):
+            self.hide_popup()
+            if not p.target:
+                self.forget_pause()
+            self.notify("Вернитесь в то же поле и поставьте курсор после диктовки.")
+            return
+        self.start(p.target, resume=p)
+
+    def remember_pause(self, text):
+        if sys.platform != "win32":
+            return False
+        if self.live and hasattr(self.live, "can_resume"):
+            # A lost target can only own the prefix that was actually delivered.
+            text = self.live.text
+        elif not self.draft or not self.draft.inserted:
+            return False
+        if not text.strip() or len(text) > 32000:
+            return False
+        revision = self.draft.editor.document().revision() if self.draft else 0
+        self.paused = PausedVoice(text, self.target, self.live, self.draft, revision, monotonic() + 300)
+        self.expiry.start()
+        return True
+
+    def start(self, target=None, *, resume=None):
         if self.session:
+            return
+        if (self.keyboard and self.keyboard.isVisible() and
+                (not target and self.window.isActiveWindow() or
+                 target and self.keys_target and self.backend.same_target(self.keys_target))
+                and not self.keyboard.before_dictation()):
+            return
+        if resume is not None and (resume is not self.paused or not resume.matches()):
+            return
+        if (resume is None and self.paused and bool(target) == bool(self.paused.target)
+                and self.paused.matches()):
+            self.resume()
             return
         if self.writer:
             self.writer.dismiss()
@@ -529,16 +661,21 @@ class Controller(QObject):
         self.live_error = None
         self.stopping = False
         try:
-            self.live = self.backend.begin_live(target) if target else None
+            self.live = resume.live if resume else self.backend.begin_live(target) if target else None
         except (RuntimeError, OSError, ValueError):
             self.notify("Поле ввода изменилось. Выберите его снова.")
             return
+        self.forget_pause()
+        self.pausing = False
+        self.prior = resume.text if resume else ""
         self.target = target
-        self.draft = None if target else Draft(w.editor)
+        self.draft = resume.draft if resume else None if target else Draft(w.editor)
         self.started = 0
         w.timer.setText("00:00")
         w.hint.setText("Подключаю микрофон…")
         w.recording(True)
+        w.abort.setText(" Отмена")
+        w.abort.setToolTip("Отменить диктовку (Esc)")
         w.tray_button.setEnabled(False)
         # The mic temporarily takes over the virtual keyboard until recording ends.
         session = self.session = self.session_factory(self.engine)
@@ -547,6 +684,9 @@ class Controller(QObject):
             self.keyboard.hide()
         if target:
             self.popup.show_at(QPoint(target.x, target.y), True)
+            if not hasattr(self.live, "can_resume"):
+                self.popup.pause.hide()
+                w.pause.hide()
             self.popup.update_text("Подключаю микрофон…")
             if self.live:
                 self.popup.abort.setToolTip("Отменить диктовку" if self.live.editable else
@@ -588,6 +728,9 @@ class Controller(QObject):
             self.popup.update_text("Слушаю…")
 
     def preview(self, text):
+        if not self.session or self.sender() not in (None, self.session):
+            return
+        text = continuation(self.prior, text)
         if self.live:
             if self.stopping or not text or self.backend.modifiers_down():
                 return
@@ -616,6 +759,8 @@ class Controller(QObject):
         if self.session:
             self.stopping = True
             self.window.action.setEnabled(False)
+            self.window.pause.setEnabled(False)
+            self.popup.pause.setEnabled(False)
             self.popup.mic.setEnabled(False)
             if self.live:
                 self.popup.update_text("Завершаю…")
@@ -623,6 +768,9 @@ class Controller(QObject):
             self.session.stop(cancel)
 
     def cancel(self):
+        if self.paused:
+            self.forget_pause()
+            return
         if self.writer:
             self.writer.dismiss()
         if self.review:
@@ -701,7 +849,7 @@ class Controller(QObject):
     def finished(self):
         task = self.session
         style_preview = bool(self.writer and self.style in ("summary", "business", "short") and
-                             not self.live_error and not task.cancelled and not task.error and task.text and
+                             not self.pausing and not self.live_error and not task.cancelled and not task.error and task.text and
                              (self.draft or self.live and self.live.editable))
         self.engine = None if self.models else task.engine
         if self.models and isinstance(task, Session):
@@ -727,8 +875,13 @@ class Controller(QObject):
             if getattr(task, "polish", None) and task.polish.failed:
                 w.hint.setText("Qwen недоступен. Для оставшихся фраз применена обычная очистка.")
         review = getattr(getattr(task, "polish", None), "review", None)
+        if self.prior:
+            text = continuation(self.prior, text)
+            # Repair offsets belong only to the latest audio segment.
+            review = None
+        pausable = not task.cancelled and (self.pausing or task.error or self.live_error)
         removed = False
-        if (text and self.writer and self.style != "literal" and not task.cancelled and
+        if (text and self.writer and self.style != "literal" and not self.pausing and not task.cancelled and
                 not task.error and not self.live_error and (not self.live or self.live.editable)):
             formatted = format_spoken(text, **{key: self.settings.value("voice_" + key, key == "terms", bool)
                                              for key in ("commands", "terms", "lists", "paragraphs")})
@@ -736,9 +889,15 @@ class Controller(QObject):
                 text = formatted
                 review = None
                 removed = not text.strip()
-        if task.cancelled or task.error or self.live_error:
+        if task.cancelled or pausable:
             review = None
-        if removed:
+        if task.cancelled and self.prior:
+            try:
+                if not self.live_error:
+                    (self.live or self.draft).update(self.prior)
+            except (RuntimeError, ValueError, OSError):
+                self.notify("Поле изменилось. Введённые слова остались в поле.")
+        elif removed:
             try:
                 (self.live or self.draft).cancel()
                 w.hint.setText("Предложение удалено.")
@@ -776,6 +935,11 @@ class Controller(QObject):
                 w.hint.setText(task.error)
         if style_preview and not self.writer.lease and not w.keys.isChecked():
             self.models.clear()
+        if pausable and self.remember_pause(text):
+            w.hint.setText("Пауза до 5 минут. Продолжить можно в том же поле.")
+            self.show_resume()
+        self.pausing = False
+        self.prior = ""
         was_live = self.live is not None
         self.target = self.draft = self.live = self.live_error = None
         self.stopping = False
@@ -793,6 +957,7 @@ class Controller(QObject):
             self.app.quit()
 
     def shutdown(self):
+        self.forget_pause()
         if self.writer:
             self.writer.dismiss()
         if self.review:

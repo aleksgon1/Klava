@@ -246,6 +246,8 @@ class Home : HomeBase() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 71 && resultCode == RESULT_OK && data != null) importSelection(data)
+        if (requestCode == OPEN_WORDS || requestCode == SAVE_WORDS)
+            wordFileResult(requestCode, if (resultCode == RESULT_OK) data?.data else null)
     }
 
     internal fun show(target: Section, keepScroll: Boolean = false) {
@@ -359,7 +361,7 @@ class Home : HomeBase() {
             startActivity(Intent().setClassName(this, "ru.lad.ime.Trainer"))
         }
         header("Личные данные")
-        link("Мой словарь", "Слова, обучение и словарь Android") { show(Section.DICTIONARY) }
+        link("Мой словарь", "Слова, обучение и перенос между устройствами") { show(Section.DICTIONARY) }
         link("Приватность", "Профили приложений и сброс данных") { show(Section.PRIVACY) }
         if (!active || !tested) link("Подключение", "Настройки Android и пробное поле") { show(Section.SETUP) }
         hint("Клавдия работает без доступа к сети. Ввод с клавиш, свайп и эмодзи доступны без загрузки моделей.")

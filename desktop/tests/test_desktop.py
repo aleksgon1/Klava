@@ -97,6 +97,32 @@ class ControllerTest(unittest.TestCase):
         self.w.keys.setChecked(True)
         self.assertEqual(self.ctrl.keyboard.windowTitle(), "Клавдия · Клавиатура")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows local resume")
+    def test_pause_local_continues_once_with_stable_draft(self):
+        self.ctrl.start()
+        self.until(lambda: self.w.editor.toPlainText() == "Вторая фра")
+        self.ctrl.session.text = "Первое."
+        self.w.pause.click()
+        self.until(lambda: self.ctrl.session is None)
+        self.assertIsNotNone(self.ctrl.paused)
+        self.assertTrue(self.w.action.text().endswith("Продолжить"))
+        self.w.action.click()
+        self.until(lambda: self.w.editor.toPlainText() == "Первое. Вторая фра")
+        self.ctrl.stop()
+        self.until(lambda: self.ctrl.session is None)
+        self.assertEqual(self.w.editor.toPlainText(), "Первое. Вторая фраза.")
+        self.assertIsNone(self.ctrl.paused)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows pending multi-word input")
+    def test_start_keeps_unconfirmed_gesture(self):
+        self.w.keys.setChecked(True)
+        kb = self.ctrl.keyboard
+        kb._parts = [["сегодня"], ["вечером"]]
+        self.ctrl.start()
+        self.assertIsNone(self.ctrl.session)
+        self.assertEqual(kb._pending_gesture(), "сегодня вечером")
+        self.assertIn("Подтвердите", kb._message)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows keyboard warm-up")
     def test_visible_keys_speech_first_editor_after_input_clear_on_hide(self):
         with patch.object(self.ctrl, "models") as pool, \

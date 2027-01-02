@@ -63,9 +63,13 @@ class WritingTests(unittest.TestCase):
         prompts = set()
         for key in ACTIONS:
             call = Mock(return_value="Проверка.")
+            if key == "layout":
+                self.assertEqual(rewrite("Ghbdtn ПшеРги", key, "", call), "Привет GitHub")
+                call.assert_not_called()
+                continue
             rewrite("Исходный текст.", key, "Сделай вопросом", call)
             prompts.add(call.call_args.args[0])
-        self.assertEqual(len(prompts), len(ACTIONS))
+        self.assertEqual(len(prompts), len(ACTIONS) - 1)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows")

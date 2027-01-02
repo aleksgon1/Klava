@@ -9,6 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from lad.assets import PREDICT
+from lad.gesture import Choice, resolve
 from lad.keyboard import Keyboard
 from lad.swipe import SwipeNet
 
@@ -77,6 +78,68 @@ class SwipeTests(unittest.TestCase):
         self.keyboard.clear_candidates()
         self.tap("я")
         self.assertEqual(self.output, ["я"])
+
+    def test_phrase_looks_ahead_with_the_local_model(self):
+        model = self.keyboard._decoder().model
+
+        def decode(tail, gap=.2):
+            rows = [[Choice("свет", gap), Choice("счёт", 0)]]
+            rows.extend([Choice(word, 0)] for word in tail.split())
+            return resolve(rows, "", model)
+
+        self.assertEqual(decode("за ужин")[0], ["счёт", "свет"])
+        self.assertEqual(decode("в квартире")[0], ["свет", "счёт"])
+        self.assertEqual(decode("за ужин", 8.)[0][0], "свет")
+        self.assertEqual(resolve([[Choice("свет", 0)], []], "", model), [])
+
+    def test_mixed_swipe_and_first_word_edit_before_commit(self):
+        k = self.keyboard
+        self.swipe("открой пшерги завтра")
+        self.assertEqual(k._pending_gesture(), "открой GitHub завтра")
+        self.assertFalse(self.output)
+
+        def pick(name):
+            rect = next(r for key, _, r in k._part_rects() if key == name)
+            QTest.mouseClick(k, Qt.LeftButton, pos=rect.center().toPoint())
+
+        pick("part0")
+        replacement = k._candidates[1]
+        QTest.mouseClick(k, Qt.LeftButton, pos=k._candidate_rect(1).center().toPoint())
+        self.assertEqual(k._pending_gesture(), replacement + " GitHub завтра")
+        self.assertFalse(self.output)
+        pick("accept")
+        self.assertEqual(self.output, [replacement + " GitHub завтра "])
+        self.assertFalse(k._parts or k._candidates)
+        self.tap("lang")
+        self.swipe("ghbdtn")
+        self.assertEqual(k._candidates[0], "привет")
+
+    def test_phrase_kept_on_next_swipe_but_dropped_on_target_change(self):
+        k = self.keyboard
+        self.swipe("добрый день")
+        self.swipe("друзья")
+        self.tap(".")
+        self.assertEqual(self.output, ["добрый день ", "друзья."])
+        self.swipe("привет мир")
+        self.tap("BackSpace")
+        self.assertEqual(k._pending_gesture(), "привет")
+        k.clear_candidates()
+        self.tap("я")
+        self.assertEqual(self.output, ["добрый день ", "друзья.", "я"])
+
+    def test_edit_a_long_phrase_on_narrow_keyboard(self):
+        k = self.keyboard
+        k.setFixedWidth(392)
+        k._layout()
+        self.swipe("как у тебя дела")
+        self.assertEqual(k._pending_gesture(), "как у тебя дела")
+        k._activate("previous")
+        self.assertEqual(k._part, 1)
+        k._activate("next")
+        self.assertEqual(k._part, 2)
+        self.assertFalse(self.output)
+        self.tap(".")
+        self.assertEqual(self.output, ["как у тебя дела."])
 
     def test_invalid_trace_and_invalid_model(self):
         self.swipe("привет")
