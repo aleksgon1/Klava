@@ -52,9 +52,8 @@ object Store {
     private val database by lazy { Room.databaseBuilder(app,Lexicon::class.java,"words.db").build() }
     private val dict by lazy { database.words() }
     @Volatile private var prefs=mapOf<String,String>()
-    @Volatile var entries=listOf<Entry>()
-        private set
     @Volatile private var personalInput=PersonalInput(emptyList())
+    val entries get()=personalInput.entries
     @Volatile var predictor:Predict?=null
         private set
     val ready=CompletableDeferred<Unit>()
@@ -81,8 +80,7 @@ object Store {
         }
     }
     private fun reload(invalidate:Boolean=true) {
-        entries=dict.all()
-        personalInput=PersonalInput(entries)
+        personalInput=PersonalInput(dict.all())
         if(invalidate)changed.incrementAndGet()
     }
     fun string(k:String,def:String="")=prefs[k]?:def
@@ -97,13 +95,8 @@ object Store {
         } } }
     }
     fun profiles()=prefs.filterKeys{it.startsWith("app.")}
-    fun personal(ru:Boolean,profile:String,history:Boolean=true):Map<String,Int> {
-        if(profile=="private" || profile=="code")return emptyMap()
-        val learned=history && bool("learn",false)
-        return entries.filter { it.ru==ru && (it.scope=="manual" || learned &&
-            (it.scope==profile || it.weight>=2 && it.scope.startsWith("swap:$profile:"))) }
-            .sortedBy { it.weight }.associate { it.word to it.weight }
-    }
+    fun personal(ru:Boolean,profile:String,history:Boolean=true)=
+        personalInput.words(ru,profile,history && bool("learn",false))
     fun personalize(text:String,profile:String)=personalInput.replace(text,profile,bool("learn",false))
     fun continuations(ru:Boolean,profile:String,context:String)=
         if(bool("learn",false) && bool("learnPhrases",false))personalInput.context(profile,ru,context) else emptyMap()

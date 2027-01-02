@@ -87,6 +87,11 @@ class Preview(QPlainTextEdit):
         self.setReadOnly(True)
         self.setFocusPolicy(Qt.NoFocus)
         self.links(False)
+        self._marked = None
+        self.textChanged.connect(self._invalidate_mark)
+
+    def _invalidate_mark(self):
+        self._marked = None
 
     def links(self, enabled):
         self.linked = enabled
@@ -100,7 +105,10 @@ class Preview(QPlainTextEdit):
                 self.activated.emit(cursor.blockNumber())
 
     def mark(self, text, start, end, *, original=False):
-        self.setPlainText(text)
+        # Rebuilding a long Qt document also reflows every paragraph.
+        if self._marked != text:
+            self.setPlainText(text)
+            self._marked = text
 
         def position(i):
             # Qt counts UTF-16 code units and normalizes CRLF to a single block separator.

@@ -75,6 +75,20 @@ class InspectionPanelTests(unittest.TestCase):
         self.addCleanup(self.panel.deleteLater)
         self.addCleanup(self.panel.dismiss)
 
+    def test_navigation_preserves_document_and_refreshes_after_clear(self):
+        view = self.panel.preview
+        text = "🙂 Карта\r\nЗавтра"
+        view.mark(text, 2, 7)
+        revision = view.document().revision()
+        view.mark(text, 9, len(text))
+        self.assertEqual(view.document().revision(), revision)
+        highlight, = view.extraSelections()
+        self.assertEqual(highlight.cursor.selectedText(), "Завтра")
+        view.clear()
+        view.mark(text, 2, 7)
+        highlight, = view.extraSelections()
+        self.assertEqual(highlight.cursor.selectedText(), "Карта")
+
     def test_only_apply_writes_mixed_result(self):
         panel = self.panel
         panel.present(SOURCE, self.point, self.valid, self.write)

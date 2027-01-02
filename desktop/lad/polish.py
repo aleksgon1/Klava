@@ -19,6 +19,7 @@ class Polish:
         self.review = None
         self.parts = []
         self.source = ""
+        self._preview = None
         self.thread = None
 
     def start(self):
@@ -49,6 +50,7 @@ class Polish:
                 with self.cv:
                     if not self.closed and any(s == sentence for _, _, s in self.parts):
                         self.answers[sentence] = (reply or sentence, approved)
+                        self._preview = None
                     self.cv.notify_all()
         except Exception:
             with self.cv:
@@ -68,12 +70,29 @@ class Polish:
     def _set(self, raw, final):
         if self.closed:
             return
-        if raw != self.source or final != self.final:
-            self.source, self.final = raw, final
-            self.parts = [(a, b, raw[a:b]) for a, b in spans(raw, final, self.repairs)]
+        if raw == self.source and final == self.final:
+            return
+        # ASR may rewrite the last sentence, or a new word can turn a stop
+        # into a restart ("в семь. Нет, в восемь"). Reparse the last two
+        # sentences. Recheck everything on earlier changes and on Finish.
+        start = 0
+        if not final and not self.final and len(self.parts) >= 3:
+            stop = self.parts[-2][1]
+            if raw.startswith(self.source[:stop]):
+                start = self.parts[-3][1]
+        tail = raw[start:]
+        if start:
+            del self.parts[-2:]
+        else:
+            self.parts.clear()
+        self.parts.extend((start+a, start+b, tail[a:b])
+                          for a, b in spans(tail, final, self.repairs))
+        self.source, self.final = raw, final
+        self._preview = None
+        if self.answers:
             active = {s for _, _, s in self.parts}
             self.answers = {s: v for s, v in self.answers.items() if s in active}
-            self.cv.notify_all()
+        self.cv.notify_all()
 
     def _view(self, fallback=False):
         result = []
@@ -99,7 +118,9 @@ class Polish:
     def preview(self, raw):
         with self.cv:
             self._set(raw, False)
-            return self._view()
+            if self._preview is None:
+                self._preview = self._view() if self.answers else self.source
+            return self._preview
 
     def finish(self, raw):
         # The microphone is already closed. Only the audio worker waits here.
@@ -124,6 +145,7 @@ class Polish:
             self.closed = True
             self.parts.clear()
             self.answers.clear()
+            self._preview = None
             self.source = ""
             self.cv.notify_all()
         if interrupt or self.failed:

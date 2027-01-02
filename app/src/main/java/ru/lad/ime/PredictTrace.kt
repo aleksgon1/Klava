@@ -18,9 +18,11 @@ internal class PredictTrace(private val db: PredictLexicon) {
 
     private val ax = FloatArray(N)
     private val ay = FloatArray(N)
-    private val tx = FloatArray(24)
-    private val ty = FloatArray(24)
-    private val lengths = FloatArray(24)
+    private var tx = FloatArray(24)
+    private var ty = FloatArray(24)
+    private var lengths = FloatArray(24)
+    private val bx = FloatArray(N)
+    private val by = FloatArray(N)
     private val fromGesture = FloatArray(N)
     private val fromWord = FloatArray(N)
     private var row = FloatArray(N + 1)
@@ -82,7 +84,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
     }
 
     private class Candidate {
-        var word = ""
+        var size = 0
         var shown = ""
         var weight = 0
         var frequency = 0
@@ -90,15 +92,15 @@ internal class PredictTrace(private val db: PredictLexicon) {
         var distinct = 0
         var deviation = 0f
         var rough = Float.POSITIVE_INFINITY
-        val x = FloatArray(N)
-        val y = FloatArray(N)
+        var x = FloatArray(24)
+        var y = FloatArray(24)
+        var dist = FloatArray(24)
     }
 
     // Feature order is shared with tools/swipe_train.py. No word ID, language,
     // frequency or personal data enters the geometry network.
     private fun geometry(c: Candidate, length: Float): Float {
-        val bx = c.x
-        val by = c.y
+        sample(c.x, c.y, c.dist, c.size, bx, by)
         val dtw = warp(bx, by)
         c.deviation = dtw
         val x0 = ax[0] - bx[0]
@@ -165,20 +167,22 @@ internal class PredictTrace(private val db: PredictLexicon) {
     /** Keep the most plausible paths before running warping and neural inference. */
     // A dense bucket of uncommon inflections must not evict the best common
     // words before the more accurate path comparison has seen them.
-    private val frequent = Array(LIMIT) { Candidate() }
-    private val extended = Array(LIMIT) { Candidate() }
-    private var candidates = frequent
+    private val candidates = Array(LIMIT) { Candidate() }
     private var worst = 0
     private var used = 0
 
-    private fun offer(word: String, shown: String, weight: Int, length: Float, count: Int, frequency: Int) {
+    private fun offer(
+        word: String, shown: String, weight: Int, length: Float, count: Int, frequency: Int, popularity: Float
+    ) {
         val last = word.lastIndex
         val total = lengths[last]
         if (total < .25f || total > 3.8f + 1.9f * length || length > 3.8f + 1.65f * total) return
         val endpoints = sq(tx[0] - ax[0], ty[0] - ay[0]) + sq(tx[last] - ax.last(), ty[last] - ay.last())
         if (endpoints > 4f) return
-        val prior = if (frequency == 0) (db.popularity(word) - 6f).coerceAtLeast(0f) else 0f
+        val prior = (popularity - 6f).coerceAtLeast(0f)
         var rough = 2.56f * endpoints - .24f * prior - (if (weight >= 2) 2.5f else 0f)
+        // Remaining squared distances can only increase the coarse cost.
+        if (used == LIMIT && rough >= candidates[worst].rough) return
         var k = 0
         for (i in 3..27 step 3) {
             val t = total * i / (N - 1)
@@ -191,14 +195,18 @@ internal class PredictTrace(private val db: PredictLexicon) {
         }
         val index = if (used < LIMIT) used++ else worst
         val item = candidates[index]
-        item.word = word
+        item.size = word.length
         item.shown = shown
         item.weight = weight
         item.frequency = frequency
         item.rough = rough
         item.length = total
         item.distinct = count
-        sample(tx, ty, lengths, word.length, item.x, item.y)
+        // A slot can be displaced many times while scanning the dictionary.
+        // Exchange the raw path buffers and resample only the final survivors.
+        tx = item.x.also { item.x = tx }
+        ty = item.y.also { item.y = ty }
+        lengths = item.dist.also { item.dist = lengths }
         if (used == LIMIT) {
             worst = 0
             for (i in 1 until LIMIT) if (candidates[i].rough > candidates[worst].rough) worst = i
@@ -217,22 +225,24 @@ internal class PredictTrace(private val db: PredictLexicon) {
         if (points.size !in 2..8192 || points.any { !it.x.isFinite() || !it.y.isFinite() }) return emptyList()
         val length = initialize(points)
         if (!length.isFinite() || length < .4f) return emptyList()
-        candidates = frequent
         used = 0
         val split = keyboard as? SwipeCenters
-        val centers = arrayOfNulls<Pair<Float, Float>>(1200)
+        val centers = arrayOfNulls<Pair<Float, Float>>(db.alphabet.maxOf { it.code } + 1)
         val other = centers.copyOf()
         for ((raw, pos) in keyboard) {
             val ch = raw.lowercaseChar()
             if (ch in db.alphabet && ch.code < centers.size) centers[ch.code] = pos
         }
         if (split != null) for ((ch, right) in split.right) {
+            if (ch.code >= centers.size) continue
             val alternate = if (centers[ch.code] == right) split.left[ch] else right
             if (alternate != null && points.any { sq(it.x - alternate.first, it.y - alternate.second) < 2.25f })
                 other[ch.code] = alternate
         }
-        if (centers['ё'.code] == null) centers['ё'.code] = centers['е'.code]
-        if (centers['ъ'.code] == null) centers['ъ'.code] = centers['ь'.code]
+        if ('ё'.code < centers.size) {
+            if (centers['ё'.code] == null) centers['ё'.code] = centers['е'.code]
+            if (centers['ъ'.code] == null) centers['ъ'.code] = centers['ь'.code]
+        }
         fun nearest(point: TracePoint): Array<Pair<Float, Float>?> {
             val out = centers.copyOf()
             fun dist(pos: Pair<Float, Float>) = sq(pos.first - point.x, pos.second - point.y)
@@ -253,8 +263,12 @@ internal class PredictTrace(private val db: PredictLexicon) {
         val starts = db.alphabet.filter { start[it.code] != null || (it == 'ё' && start['е'.code] != null) }
         val ends = db.alphabet.filter { end[it.code] != null || (it == 'ё' && end['е'.code] != null) }
 
-        fun test(word: String, shown: String, weight: Int, frequency: Int = 0) {
-            val alias = 'ё' in word && centers['ё'.code] != centers['е'.code]
+        val distinctYo = 'ё'.code < centers.size && centers['ё'.code] != centers['е'.code]
+        fun test(
+            word: String, shown: String, weight: Int, frequency: Int = 0,
+            popularity: Float = if (frequency == 0) db.popularity(word) else 0f
+        ) {
+            val alias = distinctYo && 'ё' in word
             // A single gesture may use both halves. Branch for up to four
             // ambiguous inner keys, but only if the gesture passed both copies.
             var paths = 1
@@ -290,7 +304,7 @@ internal class PredictTrace(private val db: PredictLexicon) {
                         if (step > .001f) count++
                     }
                 }
-                if (valid) offer(word, shown, weight, length, count, frequency)
+                if (valid) offer(word, shown, weight, length, count, frequency, popularity)
             }
         }
 
@@ -300,11 +314,14 @@ internal class PredictTrace(private val db: PredictLexicon) {
             if (word.length in 2..24 && word.first() in starts && word.last() in ends &&
                 word.all { it in db.alphabet }) test(word, entry.key, entry.value)
         }
-        for (first in starts) for (last in ends) for (word in db.trajectories(first, last)) {
-            if (word !in local) test(word, word, 0)
+        for (first in starts) for (last in ends) for (entry in db.trajectories(first, last)) {
+            val word = entry.word
+            if (word !in local) test(word, word, 0, popularity = entry.popularity)
         }
-        val mainSize = used
-        candidates = extended
+        // Rank in exactly the same order as the two coarse dictionaries.
+        // Only final scores need to survive reuse of the 48 path buffers.
+        val top = mutableListOf<SwipeScore>()
+        rankSurvivors(length, top, limit, context)
         used = 0
         db.forms?.candidates(points, ax, ay, length, centers, start, end) { shown, frequency ->
             if (shown !in local) {
@@ -314,9 +331,15 @@ internal class PredictTrace(private val db: PredictLexicon) {
             }
         }
 
-        val top = mutableListOf<SwipeScore>()
-        for (i in 0 until mainSize + used) {
-            val item = if (i < mainSize) frequent[i] else extended[i - mainSize]
+        rankSurvivors(length, top, limit, context)
+        return top
+    }
+
+    private fun rankSurvivors(
+        length: Float, top: MutableList<SwipeScore>, limit: Int, context: (String) -> Float
+    ) {
+        for (i in 0 until used) {
+            val item = candidates[i]
             val shape = geometry(item, length)
             if (!shape.isFinite()) continue
             val word = item.shown.lowercase()
@@ -349,6 +372,5 @@ internal class PredictTrace(private val db: PredictLexicon) {
             top.add(if (position == -1) top.size else position, SwipeScore(item.shown, score, item.deviation))
             if (top.size > limit) top.removeAt(limit)
         }
-        return top
     }
 }

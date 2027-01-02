@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -11,7 +12,40 @@ from PySide6.QtWidgets import QApplication
 from lad.assets import PREDICT
 from lad.gesture import Choice, resolve
 from lad.keyboard import Keyboard
-from lad.swipe import SwipeNet
+from lad.swipe import SwipeNet, _features, _sample
+
+
+class GeometryTest(unittest.TestCase):
+    def test_banded_alignment_matches_independent_cell_recurrence(self):
+        rng = np.random.default_rng(82)
+        # Compare the production anti-diagonal calculation with a literal
+        # row-by-row implementation for single and batched candidates.
+        for size in (1, 7, 96):
+            trace = rng.normal(size=(32, 2)).astype(np.float32)
+            paths = rng.normal(size=(size, 32, 2)).astype(np.float32)
+            features = _features(trace, np.float32(5), paths, np.ones(size, 'f'), np.ones(size))
+            cost = ((trace[:, None, None] - paths.transpose(1, 0, 2)) ** 2).sum(-1)
+            dp = np.full((33, 33, size), np.inf, np.float32)
+            dp[0, 0] = 0
+            for i in range(32):
+                for j in range(32):
+                    if abs(i - j) > 5:
+                        cost[i, j] = np.inf
+                        continue
+                    turn = np.minimum(dp[i, j + 1], dp[i + 1, j]) + .035
+                    dp[i + 1, j + 1] = cost[i, j] + np.minimum(dp[i, j], turn)
+            a, b = cost.min(axis=1), cost.min(axis=0)
+            expected = np.stack([dp[-1, -1] / 32, a.mean(0), b.mean(0), a.max(0), b.max(0)], axis=1)
+            np.testing.assert_array_equal(features[:, 15:20], np.sqrt(expected))
+
+    def test_interpolation_handles_long_and_repeated_segments(self):
+        xy = np.zeros((2, 8192, 2), dtype=np.float32)
+        xy[0, :, 0] = np.arange(8192)
+        xy[1, :, 1] = np.arange(8192) // 2
+        distance = xy.sum(axis=2)
+        result = _sample(xy, distance, np.asarray([0, .5, 1], np.float32))
+        np.testing.assert_array_equal(result[0, :, 0], [0, 4095.5, 8191])
+        np.testing.assert_array_equal(result[1, :, 1], [0, 2047.5, 4095])
 
 
 class SwipeTests(unittest.TestCase):

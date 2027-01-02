@@ -2,7 +2,9 @@
 
 Клавиатура для Android и отдельное приложение для диктовки на компьютере. Прежнее название — «Лад». Распознавание речи работает на устройстве без интернета.
 
-## Клавдия 0.5.2 для Android и Windows
+## Клавдия 0.5.3 для Android и Windows
+
+В [версии 0.5.3](docs/0.5.3.md) ускорен подбор слов при свайпе. На Android клавиатура быстрее находит подсказки из личного словаря, на Windows быстрее обновляет длинную диктовку и переключается между правками. Установленные модели подходят для обновления.
 
 В [руководстве по 0.5.2](docs/0.5.2.md) описаны свайп с учётом продолжения фразы, смена раскладки, пауза диктовки, возврат отдельных правок, переход от итогов к исходным абзацам и перенос словаря между устройствами.
 
@@ -10,14 +12,14 @@
 
 [Руководство по 0.5.0](docs/0.5.0.md) охватывает личный словарь, набор нескольких слов одним свайпом, стили диктовки, команды и ИИ-редактор выделенного текста.
 
-## [Скачать Клавдию 0.5.2](https://github.com/aleksgon1/Klava/releases/tag/android-windows-v0.5.2)
+## [Скачать Клавдию 0.5.3](https://github.com/aleksgon1/Klava/releases/tag/android-windows-v0.5.3)
 
-Распознавание речи уже встроено. Для сокращения диктовки отдельно скачайте [Qwen3, 1,1 ГБ](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.2/Qwen3-1.7B-Q4_K_M.gguf). Модель подходит обеим платформам. Если она уже установлена, повторно скачивать её не нужно.
+Распознавание речи уже встроено. Для сокращения диктовки отдельно скачайте [Qwen3, 1,1 ГБ](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.3/Qwen3-1.7B-Q4_K_M.gguf). Модель подходит обеим платформам. Если она уже установлена, повторно скачивать её не нужно.
 
 | Платформа | Файл | Как запустить |
 | --- | --- | --- |
-| Android 12+, ARM64 | [APK 0.5.2](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.2/Klavdia-0.5.2-Android-arm64.apk) | Откройте APK на телефоне. Если уже установлена «Клавдия» или «Лад» с той же подписью, подтвердите обновление. |
-| Windows x64 | [ZIP 0.5.2](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.2/Klavdia-0.5.2-Windows-x64.zip) | Распакуйте архив целиком и запустите `Klavdia.exe`. |
+| Android 12+, ARM64 | [APK 0.5.3](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.3/Klavdia-0.5.3-Android-arm64.apk) | Откройте APK на телефоне. Если уже установлена «Клавдия» или «Лад» с той же подписью, подтвердите обновление. |
+| Windows x64 | [ZIP 0.5.3](https://github.com/aleksgon1/Klava/releases/download/android-windows-v0.5.3/Klavdia-0.5.3-Windows-x64.zip) | Распакуйте архив целиком и запустите `Klavdia.exe`. |
 | macOS на Apple Silicon | [ZIP 0.3.4](https://github.com/aleksgon1/Klava/releases/download/v0.3.4/Klavdia-0.3.4-macOS-arm64.zip) | Переместите `Klavdia.app` в «Программы». |
 | Linux x64 | [TAR.GZ 0.3.4](https://github.com/aleksgon1/Klava/releases/download/v0.3.4/Klavdia-0.3.4-Linux-x64.tar.gz) | Распакуйте архив и выполните `./Klavdia/Klavdia`. |
 

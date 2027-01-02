@@ -696,7 +696,7 @@ class Controller(QObject):
             session.load_engine = self.models.speech
         if (self.models and self.style != "literal" and isinstance(session, Session)
                 and (not self.live or self.live.editable)):
-            session.personalize = self.personal.apply
+            session.personalize = self.personal.for_dictation()
         if (self.model_path and self.style != "literal" and w.neural.isChecked() and w.fillers.isChecked()
                 and (not self.live or self.live.editable) and isinstance(session, Session)):
             session.polish = Polish(self.models.editor(self.model_path), session.editor_status.emit,

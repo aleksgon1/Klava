@@ -65,6 +65,7 @@ class Session(QThread):
                 self.error = "Сбой распознавания. Проверьте установку Клавдии и файлы модели."
                 self.engine = None
         finally:
+            self.personalize = None  # Release this recording's cached hypothesis.
             if self.polish:
                 self.polish.close(interrupt=self.cancelled or bool(self.error))
             if self.engine is not None:

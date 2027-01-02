@@ -11,8 +11,8 @@ android {
         applicationId 'ru.lad.ime'
         minSdk 31
         targetSdk 37
-        versionCode 14
-        versionName '0.5.2'
+        versionCode 15
+        versionName '0.5.3'
         ndk { abiFilters (project.hasProperty('pcTest') ? 'x86_64' : 'arm64-v8a') }
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }

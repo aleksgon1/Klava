@@ -74,6 +74,7 @@ class EditInspection:
     def __init__(self, source, output, *, layout=False):
         self.source = source
         self.reverted = set()
+        self._rendered = None
         if layout:
             # Layout correction never changes whitespace. Adjacent switched
             # words should be reversible independently even without anchors.
@@ -82,23 +83,32 @@ class EditInspection:
                             for m, word in zip(words, output.split()) if m.group() != word]
             if self.render(0)[0] == output:
                 return
+            self._rendered = None
         self.changes = list(_changes(source, output))
 
     def toggle(self, index):
         self.reverted.symmetric_difference_update({index})
+        self._rendered = None
 
     def render(self, selected):
         """Return the exact mixed preview and the active range within it."""
+        if self._rendered is None:
+            self._rendered = self._compose()
+        value, ranges = self._rendered
+        start, end = ranges[selected] if 0 <= selected < len(ranges) else (0, 0)
+        return value, start, end
+
+    def _compose(self):
+        # Navigation only moves the highlight. Rebuild text on a real edit.
         pieces = []
+        ranges = []
         offset = cursor = 0
-        start = end = 0
         for i, edit in enumerate(self.changes):
             part = (self.source[edit.start:edit.end] if i in self.reverted else edit.replacement)
             pieces.extend((self.source[cursor:edit.start], part))
-            if i == selected:
-                start = edit.start + offset
-                end = start + len(part)
+            start = edit.start + offset
+            ranges.append((start, start + len(part)))
             offset += len(part) - (edit.end - edit.start)
             cursor = edit.end
         pieces.append(self.source[cursor:])
-        return "".join(pieces), start, end
+        return "".join(pieces), ranges

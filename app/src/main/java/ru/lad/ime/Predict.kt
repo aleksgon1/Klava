@@ -25,13 +25,15 @@ internal class PredictLexicon(
     val model = PredictModel(open("predict/$code.bin"))
     val forms = FormIndex.load(code, open, map)
     val alphabet = rows.joinToString("")
-    private class Entry(val count: Int) {
+    class Entry(val word: String, val count: Int) {
         var popularity = ln(1f + count)
     }
     private val counts = HashMap<String, Entry>(if (code == "ru") 108000 else 76000)
     val typos: TypoSearch
     private val sorted: Array<String>
-    private val byEnd = HashMap<Int, MutableList<String>>()
+    // Reuse the same entries after loading usage data. Swipe scoring can read
+    // their final popularity directly, without hashing every candidate again.
+    private val byEnd = HashMap<Int, MutableList<Entry>>()
     private val x = IntArray(1200) { -10 }
     private val y = IntArray(1200) { -10 }
     val frequent: List<String>
@@ -43,12 +45,13 @@ internal class PredictLexicon(
             for (line in lines) {
                 val tab = line.indexOf('\t')
                 val key = line.substring(0, tab)
-                if (counts.putIfAbsent(key, Entry(line.substring(tab + 1).toInt())) != null) continue
+                val entry = Entry(key, line.substring(tab + 1).toInt())
+                if (counts.putIfAbsent(key, entry) != null) continue
                 if (first.size < 4) first.add(key)
                 if ('ё' in key) alternatives.putIfAbsent(normalizedE(key), key)
                 if (key.length in 2..24 && key.all { it in alphabet }) {
                     val edge = edge(key.first(), key.last())
-                    byEnd.getOrPut(edge) { ArrayList() }.add(key)
+                    byEnd.getOrPut(edge) { ArrayList() }.add(entry)
                 }
             }
         }
@@ -88,7 +91,7 @@ internal class PredictLexicon(
     }
 
     private fun edge(a: Char, b: Char) = (a.code shl 16) or b.code
-    fun trajectories(a: Char, b: Char): List<String> = byEnd[edge(a, b)].orEmpty()
+    fun trajectories(a: Char, b: Char): List<Entry> = byEnd[edge(a, b)].orEmpty()
     fun frequency(key: String): Int = counts[key]?.count ?: 0
     fun popularity(key: String): Float = counts[key]?.popularity ?: 0f
     fun known(word: String): Boolean = counts.containsKey(word) || alternatives.containsKey(word) ||

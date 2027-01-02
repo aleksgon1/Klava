@@ -5,7 +5,26 @@ from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
 
+from lad.concise import spans
 from lad.polish import Polish
+
+
+class PreviewTests(unittest.TestCase):
+    def test_incremental_boundaries_match_full_parse_after_revisions(self):
+        prefix = "  Готово. Встретимся на ул. Ленина. Она сказала «Иду!» В семь."
+        text = prefix + " Нет, в восемь. Давай по-другому. Жду у дома. Dr. Smith is here!"
+        for repairs in (False, True):
+            worker = Polish(Model(), lambda _: None, repairs=repairs)
+            variants = [text[:i] for i in range(1, len(text) + 1)]
+            variants += [prefix + " Ой, в пять.\nХорошо.", prefix[:-1] + " часов.",
+                         prefix.replace("Ленина", "Мира"), "Новая гипотеза.", ""]
+            for raw in variants:
+                self.assertEqual(worker.preview(raw), raw)
+                self.assertEqual(worker.parts, [(a, b, raw[a:b]) for a, b in spans(raw, False, repairs)])
+            worker.preview(text)
+            worker.close()
+            self.assertEqual(worker.preview(text), "")
+            self.assertFalse(worker.parts)
 
 
 class Model:

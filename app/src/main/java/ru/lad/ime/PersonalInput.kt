@@ -1,12 +1,48 @@
 package ru.lad.ime
 
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+
 /** A compact profile, built when the dictionary changes. No surrounding text or field handles. */
-internal class PersonalInput(entries: List<Entry>) {
+internal class PersonalInput(val entries: List<Entry>) {
     private val manual = entries.filter { it.scope == "manual" && it.word.any(Char::isUpperCase) }
         .associate { it.word.lowercase() to it.word }
     private val substitutions = entries.filter { it.scope.startsWith("swap:") && it.weight >= 2 }
         .associate { it.scope.removePrefix("swap:") to it.word }
-    private val phrases = entries.filter { it.scope.startsWith("phrase:") && it.weight >= 2 }
+    private data class Scope(val ru: Boolean, val learnedProfile: String?)
+    private val wordLists = ConcurrentHashMap<Scope, Map<String, Int>>()
+
+    fun words(ru: Boolean, profile: String, learned: Boolean): Map<String, Int> {
+        if (entries.isEmpty() || profile == "private" || profile == "code") return emptyMap()
+        return wordLists.computeIfAbsent(Scope(ru, if (learned) profile else null)) {
+            val swap = "swap:$profile:"
+            val words = entries.filter { it.ru == ru && (it.scope == "manual" || learned &&
+                (it.scope == profile || it.weight >= 2 && it.scope.startsWith(swap))) }
+                .sortedBy { it.weight }.associate { it.word to it.weight }
+            Collections.unmodifiableMap(words)
+        }
+    }
+
+    private data class Follow(val entry: Entry, val previous: String?, val completion: String)
+    // Only learned phrases of two or three words reach the dictionary.
+    // Index once per snapshot, and only if phrase suggestions are enabled.
+    private val phrases by lazy {
+        val index = mutableMapOf<String, MutableList<Follow>>()
+        for (e in entries) {
+            if (e.weight < 2 || !e.scope.startsWith("phrase:")) continue
+            val split = e.word.indexOf(' ')
+            if (split < 0) continue
+            val first = e.word.substring(0, split)
+            val rest = e.word.substring(split + 1)
+            index.getOrPut(first) { mutableListOf() }.add(Follow(e, null, rest))
+            val next = rest.indexOf(' ')
+            if (next >= 0) {
+                val second = rest.substring(0, next)
+                index.getOrPut(second) { mutableListOf() }.add(Follow(e, first, rest.substring(next + 1)))
+            }
+        }
+        index
+    }
 
     fun replace(text: String, profile: String, learned: Boolean): String {
         if (profile == "code" || profile == "private" || text.isBlank() ||
@@ -20,21 +56,18 @@ internal class PersonalInput(entries: List<Entry>) {
     }
 
     fun context(profile: String, ru: Boolean, left: String): Map<String, Int> {
-        if (phrases.isEmpty() || profile == "code" || profile == "private") return emptyMap()
+        if (profile == "code" || profile == "private" || phrases.isEmpty()) return emptyMap()
         val text = left.takeLast(120).trimEnd(' ', '\t').lowercase()
         if (text.isEmpty() || !text.last().isLetter()) return emptyMap()
-        val tail = text.split(' ', limit = 120).takeLast(2).joinToString(" ")
+        val split = text.lastIndexOf(' ')
+        val matches = phrases[text.substring(split + 1)] ?: return emptyMap()
+        val previous = if (split < 0) null else text.substring(text.lastIndexOf(' ', split - 1) + 1, split)
+        val scope = "phrase:$profile"
         val result = mutableMapOf<String, Int>()
-        for (e in phrases) {
-            if (e.scope != "phrase:$profile" || e.ru != ru) continue
-            val parts = e.word.split(' ')
-            for (i in 1 until parts.size) {
-                val prefix = parts.take(i).joinToString(" ")
-                if (tail != prefix && !tail.endsWith(" $prefix")) continue
-                val completion = parts.drop(i).joinToString(" ")
-                val score = e.weight + if (i == 2) 20 else 0
-                result[completion] = maxOf(score, result[completion] ?: 0)
-            }
+        for ((e, required, completion) in matches) {
+            if (e.scope != scope || e.ru != ru || required != null && required != previous) continue
+            val score = e.weight + if (required != null) 20 else 0
+            result[completion] = maxOf(score, result[completion] ?: 0)
         }
         return result
     }

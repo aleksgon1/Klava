@@ -125,6 +125,22 @@ class Personal:
     def apply(self, text):
         return self._replace(text)
 
+    def for_dictation(self):
+        """Cache only the latest hypothesis for one microphone session."""
+        previous = replace = result = None
+
+        def apply(text):
+            nonlocal previous, replace, result
+            # Audio arrives every 80 ms; the recognizer advances every 640 ms.
+            # _compile publishes a new immutable function on dictionary changes.
+            current = self._replace
+            if current is not replace or text != previous:
+                result = current(text)
+                previous, replace = text, current
+            return result
+
+        return apply
+
     def _remember(self, word, weight=1):
         folded = word.lower()
         old, n = self.words.pop(folded, (word, 0))

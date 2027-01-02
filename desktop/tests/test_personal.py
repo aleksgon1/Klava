@@ -2,6 +2,7 @@
 import tempfile
 import sys
 import unittest
+from unittest.mock import Mock
 
 from PySide6.QtCore import Qt, QSettings, QPointF
 from PySide6.QtTest import QTest
@@ -31,6 +32,35 @@ class PersonalTests(unittest.TestCase):
 
     def tap(self, key):
         QTest.mouseClick(self.k, Qt.LeftButton, pos=self.k._keys[key].center().toPoint())
+
+    def test_dictation_cache_is_session_local_and_observes_live_updates(self):
+        self.p.add("гитхаб", "GitHub")
+        self.p._replace = Mock(wraps=self.p._replace)
+        apply = self.p.for_dictation()
+        for _ in range(8):
+            self.assertEqual(apply("гитхаб"), "GitHub")
+        self.p._replace.assert_called_once_with("гитхаб")
+        self.assertEqual(apply("гитхаб здесь"), "GitHub здесь")
+        self.assertEqual(self.p.for_dictation()("гитхаб здесь"), "GitHub здесь")
+        self.assertEqual(self.p._replace.call_count, 3)
+        self.p.configure(False, False)
+        self.assertEqual(apply("гитхаб здесь"), "гитхаб здесь")
+        self.p.configure(True, False)
+        self.assertEqual(apply("гитхаб здесь"), "GitHub здесь")
+
+    def test_dictation_still_publishes_late_editor_changes_when_audio_repeats(self):
+        from lad.audio import Session
+        self.p.add("гитхаб", "GitHub")
+        session = Session()
+        session.personalize = self.p.for_dictation()
+        session.text = "гитхаб нужен"
+        session.polish = Mock()
+        session.polish.preview.side_effect = ["GitHub нужен", "Нужен GitHub"]
+        output = []
+        session.partial.connect(output.append)
+        session._preview()
+        session._preview()
+        self.assertEqual(output, ["GitHub нужен", "Нужен GitHub"])
 
     def stroke(self, phrase, steps=1):
         points = [self.k._keys[key].center().toPoint() for key in phrase]

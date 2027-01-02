@@ -17,12 +17,17 @@ from .language import Language
 _N, _BAND, _LIMIT = 32, 5, 48
 _T = np.linspace(0, 1, _N, dtype=np.float32)
 _SPARSE = np.arange(3, 28, 3)
+# Only cells inside this band contribute to the five alignment features.
+_I, _J = np.nonzero(np.abs(np.subtract.outer(np.arange(_N), np.arange(_N))) <= _BAND)
+_DEPTH, _OFFSET = _I + _J + 2, _I - _J + _BAND + 1
 _ALPHABETS = {"ru": "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
               "en": "abcdefghijklmnopqrstuvwxyz'"}
 
 
 def _sq(v):
-    return (v * v).sum(axis=-1)
+    # All coordinates are 2-D. Avoid a separate reduction per point.
+    x, y = v[..., 0], v[..., 1]
+    return x * x + y * y
 
 
 def _norm(v):
@@ -32,13 +37,14 @@ def _norm(v):
 def _sample(xy, distance, times):
     """Interpolate a batch of paths at a fraction of each path's arc length."""
     t = distance[:, -1:] * times
-    left = (distance[:, None, 1:-1] < t[:, :, None]).sum(axis=2)
-    row = np.arange(len(xy))[:, None]
-    start = distance[row, left]
-    width = distance[row, left + 1] - start
+    left = (distance[:, None, 1:-1] < t[:, :, None]).sum(axis=2, dtype=np.int32)
+    left += (np.arange(len(xy)) * distance.shape[1])[:, None]
+    start = distance.take(left)
+    width = distance.take(left + 1) - start
     ratio = ((t - start) / width.clip(min=1e-6)).clip(0, 1)
-    a = xy[row, left]
-    return a + ratio[:, :, None] * (xy[row, left + 1] - a)
+    points = xy.reshape(-1, 2)
+    a = points.take(left, axis=0)
+    return a + ratio[:, :, None] * (points.take(left + 1, axis=0) - a)
 
 
 def _features(trace, length, paths, lengths, counts):
@@ -53,17 +59,19 @@ def _features(trace, length, paths, lengths, counts):
             ratio, abs(ratio), abs(error), np.full_like(lengths, length), lengths,
             counts, d.mean(1), d.max(1), _norm(offset), _norm(delta - offset[:, None]).mean(1)]
 
-    # Dynamic time warping in a five-sample band. Each cell handles all words.
-    cost = _sq(trace[:, None, None] - paths.transpose(1, 0, 2))
-    row = np.arange(_N)
-    cost[abs(row[:, None] - row) > _BAND] = np.inf
-    dp = np.full((_N + 1, _N + 1, len(paths)), np.inf, dtype=np.float32)
-    dp[0, 0] = 0
-    for i in range(_N):
-        for j in range(max(0, i - _BAND), min(_N, i + _BAND + 1)):
-            step = np.minimum(dp[i, j + 1], dp[i + 1, j]) + .035
-            dp[i + 1, j + 1] = cost[i, j] + np.minimum(dp[i, j], step)
-    dtw = np.sqrt(dp[-1, -1] / _N)
+    # Cells with equal i+j are independent. Store the band by (i+j, i-j)
+    # and advance a whole anti-diagonal at a time, including all words.
+    # Keep j contiguous so the following float32 means use the same reduction order.
+    cost = np.full((_N, len(paths), _N), np.inf, np.float32).transpose(0, 2, 1)
+    band = _sq(trace[_I, None] - paths[:, _J].transpose(1, 0, 2))
+    cost[_I, _J] = band
+    dp = np.full((2 * _N + 1, 2 * _BAND + 3, len(paths)), np.inf, np.float32)
+    dp[0, _BAND + 1] = 0
+    dp[_DEPTH, _OFFSET] = band
+    for k in range(2, len(dp)):
+        step = np.minimum(dp[k - 1, :-2], dp[k - 1, 2:]) + .035
+        dp[k, 1:-1] += np.minimum(dp[k - 2, 1:-1], step)
+    dtw = np.sqrt(dp[-1, _BAND + 1] / _N)
     a, b = cost.min(axis=1), cost.min(axis=0)
     cols.extend((dtw, np.sqrt(a.mean(0)), np.sqrt(b.mean(0)),
                  np.sqrt(a.max(0)), np.sqrt(b.max(0))))
@@ -121,6 +129,7 @@ class Swipe:
         for i, ch in enumerate(self.alphabet):
             self._ids[ord(ch)] = i
         self.words, self.prior, self.codes = self._paths(list(vocab), list(vocab.values()))
+        self.edges = self.codes[:, 0].astype(np.uint16) * len(self.alphabet) + self.codes[:, -1]
 
     def _paths(self, words, weights, *, folded=False):
         prior = .24 * np.log1p(np.asarray(weights, np.float32))
@@ -166,12 +175,14 @@ class Swipe:
         # Lookup endpoints by letter before materialising any full paths.
         start = _sq(keys - trace[0])
         end = _sq(keys - trace[-1])
-        a, b = start[self.codes[:, 0]], end[self.codes[:, -1]]
-        base = np.flatnonzero((a < 2.56) & (b < 2.56) & (a + b <= 4))
+        a, b = start[:, None], end[None, :]
+        eligible = (a < 2.56) & (b < 2.56) & (a + b <= 4)
+        base = np.flatnonzero(eligible.take(self.edges))
         codes, prior = self.codes[base], self.prior[base]
         personal = personal or {}
+        alphabet = set(self.alphabet + "-'")
         local = [w for w in personal if 2 <= len(w) <= 24
-                 and set(w) <= set(self.alphabet + "-'")
+                 and set(w) <= alphabet
                  and len(w.replace("-", "").replace("'", "")) >= 2]
         added = []
         extra = self.forms.candidates(trace, length, centers) if self.forms is not None else []
@@ -184,16 +195,17 @@ class Swipe:
             prior = np.concatenate([prior, bonus])
 
         endpoints = start[codes[:, 0]] + end[codes[:, -1]]
-        xy = keys[codes]
-        dist = np.zeros(xy.shape[:2], np.float32)
-        dist[:, 1:] = _norm(np.diff(xy, axis=1)).cumsum(axis=1)
+        # Compute each physical key-to-key distance once per gesture.
+        links = _norm(keys[:, None] - keys[None, :])
+        dist = np.zeros(codes.shape, np.float32)
+        np.cumsum(links[codes[:, :-1], codes[:, 1:]], axis=1, out=dist[:, 1:])
         total = dist[:, -1]
         valid = ((total >= .25) & (total <= 3.8 + 1.9 * length) &
                  (length <= 3.8 + 1.65 * total) & (endpoints <= 4))
         ids = np.flatnonzero(valid)
-        xy, dist = xy[ids], dist[ids]
         if not len(ids):
             return []
+        xy, dist = keys.take(codes[ids], axis=0), dist[ids]
         rough = _sample(xy, dist, _T[_SPARSE]) - trace[_SPARSE]
         penalty = 2.56 * endpoints[ids] + _sq(rough).sum(1)
         # Reserve the original short list for common words. A dense bucket

@@ -361,6 +361,12 @@ class UiSmokeTest {
                 }
                 main { field.setText("Здесь "); field.setSelection(field.length()) }
                 instrumentation.waitForIdleSync()
+                // setText may restart input asynchronously, after the UI queue is idle.
+                // Confirm the new cursor through the IME before sending the first tap.
+                await("editor confirmed fresh prefix") {
+                    if (!ime.isInputViewShown) null else ime.currentInputConnection
+                        ?.getTextBeforeCursor(32, 0)?.takeIf { it.toString() == "Здесь " }
+                }
                 type(first)
                 await("automatic correction of a learned word") {
                     field.text.toString().takeIf { it.equals("Здесь $second ", true) }

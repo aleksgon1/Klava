@@ -4,6 +4,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PersonalInputTest {
+    @Test fun cachedWordsRespectHistoryProfileAndDictionaryChanges() {
+        val entries = listOf(
+            Entry("Клавдия", true, "manual", 20), Entry("Клавдия", true, "work", 3),
+            Entry("звонок", true, "work", 8), Entry("проект", true, "swap:work:проектт", 2),
+            Entry("города", true, "swap:work:город", 1), Entry("привет", true, "chat", 7),
+            Entry("call", false, "work", 5)
+        )
+        val input = PersonalInput(entries)
+        val words = input.words(true, "work", true)
+        assertEquals(listOf("проект" to 2, "Клавдия" to 20, "звонок" to 8), words.toList())
+        assertSame(words, input.words(true, "work", true))
+        assertEquals(mapOf("Клавдия" to 20), input.words(true, "work", false))
+        assertEquals(mapOf("Клавдия" to 20, "привет" to 7), input.words(true, "chat", true))
+        assertEquals(mapOf("call" to 5), input.words(false, "work", true))
+        for (mode in listOf("private", "code")) assertTrue(input.words(true, mode, true).isEmpty())
+        val updated = PersonalInput(entries.drop(1))
+        assertEquals(3, updated.words(true, "work", true)["Клавдия"])
+        assertTrue(updated.words(true, "work", false).isEmpty())
+    }
+
+    @Test fun phraseIndexKeepsContextOrderAndMaximumWeight() {
+        val input = PersonalInput(listOf(
+            Entry("доброе утро", true, "phrase:work", 12),
+            Entry("доброе дело", true, "phrase:work", 7),
+            Entry("всем доброе утро", true, "phrase:work", 5),
+            Entry("всем доброе здоровье", true, "phrase:chat", 4)
+        ))
+        val simple = listOf("утро" to 12, "дело" to 7)
+        assertEquals(simple, input.context("work", true, "Доброе").toList())
+        assertEquals(simple, input.context("work", true, "всем  доброе ").toList())
+        assertEquals(listOf("утро" to 25, "дело" to 7),
+            input.context("work", true, "И Всем ДОБРОЕ \t").toList())
+        assertTrue(input.context("work", true, "всем недоброе ").isEmpty())
+        assertTrue(input.context("work", true, "всем доброе! ").isEmpty())
+    }
+
     @Test fun appliesOnlyConfirmedCorrectionsInProfileAndLeavesAddressesAlone() {
         val input = PersonalInput(listOf(
             Entry("Ковалёв", true, "swap:work:ковалев", 2),
